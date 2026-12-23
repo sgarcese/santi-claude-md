@@ -1,0 +1,11 @@
+{
+  "name": "santi-claude-md",
+  "owner": { "name": "Santiago Garces" },
+  "plugins": [
+    {
+      "name": "plan-map",
+      "source": "./plan-map",
+      "description": "A pane that shows where the current work sits: GitHub milestones, the issue under way, and the steps of the plan in progress"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "plan-map",
+  "version": "0.1.0",
+  "description": "A pane that shows where the current work sits: GitHub milestones, the issue under way, and the steps of the plan in progress",
+  "types": "./types/index.d.ts"
+}
