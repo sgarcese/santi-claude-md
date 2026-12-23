@@ -8,10 +8,10 @@ A Claude Code mod that opens a pane beside the chat and shows where the current 
 
 ## Install
 
-At the prompt of a Claude Code terminal session:
+Copy this folder to `~/.claude/skills/plan-map`. Claude Code loads it in new sessions.
 
 ```
-/plugin install plan-map --marketplace sgarcese/santi-claude-md
+rsync -a --delete plan-map/ ~/.claude/skills/plan-map/
 ```
 
 It needs `git`, and the [GitHub CLI](https://cli.github.com) signed in with `gh auth login`.
