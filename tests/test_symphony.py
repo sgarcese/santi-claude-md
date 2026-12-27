@@ -100,6 +100,10 @@ class Check(Repo):
         sha = self.git("rev-parse", "HEAD~1", cwd=self.wt)
         code, failed, out = self.check("--red-sha", f"A={sha}"); self.assertEqual((code, failed), (0, set()), out)
 
+    def test_check_takes_only_the_active_manifest(self):
+        self.good(); self.write("other.json", json.dumps({**self.manifest, "gate": "true"}))
+        r = self.run_cli("check", "other.json"); self.assertEqual(r.returncode, 1); self.assertIn("active", r.stderr)
+
     def test_unknown_task_in_red_sha(self):
         self.good()
         self.assertNotEqual(self.run_cli("check", "docs/waves/W1.json", "--red-sha", "Z=abc").returncode, 0)

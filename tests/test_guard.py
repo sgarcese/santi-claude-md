@@ -67,8 +67,15 @@ class Guard(Repo):
         self.assertFalse(self.bash(msg)); self.assertFalse(self.bash("git commit -F - <<'EOF'\nit's fine\nEOF"))
         for c in [msg + " && git push", "git commit -F - <<'EOF'\nit's\nEOF\ngit push", "bash <<'EOF'\nit's; git push\nEOF",
                   "git commit -m x; bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "git commit -m x; cat <<'EOF' | sh\ngit push\nEOF",
+                  "git commit -F - <<'EOF'\nEOF\ngit push\nEOF", "git commit -m \"a -F - <<'EOF'\nx\"; git push; \"\nEOF\n\"",
+                  "echo 'x\ngit commit -F - <<'EOF'\n'; git push; '\nEOF\n'", "cat <<'A'\ngit commit -F - <<'EOF'\nA\ngit push\nEOF",
                   "git commit -F - <<EOF\n$(git push)\nEOF", "git commit -m x; python3 - <<'EOF'\nit's\nEOF", "git commit --amend -F - <<'EOF'\nit's\nEOF"]:
             with self.subTest(c): self.assertTrue(self.bash(c))
+
+    def test_git_cannot_write_files_or_run_helpers_through_diff(self):
+        for c in ["git diff --output=src/x.py", "git log --output x", "git diff --outp=x", "git show --ext-diff", "git diff --no-index /etc/hosts x"]:
+            with self.subTest(c): self.assertTrue(self.bash(c))
+        self.assertFalse(self.bash("git log --oneline --stat main..HEAD"))
 
     def test_main_session_is_left_alone(self):
         self.assertFalse(self.bash("git push", role=None)); self.assertFalse(self.edit("src/seam.py", role=None))
