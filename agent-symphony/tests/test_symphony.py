@@ -104,6 +104,15 @@ class Check(Repo):
         self.good(); self.write("other.json", json.dumps({**self.manifest, "gate": "true"}))
         r = self.run_cli("check", "other.json"); self.assertEqual(r.returncode, 1); self.assertIn("active", r.stderr)
 
+    def test_check_refuses_a_manifest_edited_after_approval(self):
+        self.good(); self.manifest["tasks"][0]["test_cmd"] = "true"
+        r = self.run_cli("check", "docs/waves/W1.json"); self.assertEqual(r.returncode, 1); self.assertIn("changed", r.stderr)
+        self.start(); self.assertNotIn("changed", self.run_cli("check", "docs/waves/W1.json").stderr)
+
+    def test_check_needs_an_approved_wave(self):
+        self.good(); (self.repo / ".claude/worktrees/.active.json").unlink()
+        r = self.run_cli("check", "docs/waves/W1.json"); self.assertEqual(r.returncode, 1); self.assertIn("worktrees", r.stderr)
+
     def test_unknown_task_in_red_sha(self):
         self.good()
         self.assertNotEqual(self.run_cli("check", "docs/waves/W1.json", "--red-sha", "Z=abc").returncode, 0)
@@ -127,7 +136,7 @@ class Check(Repo):
     def test_mutations_do_not_count_if_the_suite_breaks_meanwhile(self):
         self.characterize("self.assertTrue(allowed(2)); self.assertFalse(allowed(3))")
         flag = self.repo / "used"  # passes once, then fails whatever the code does, like a database that went away
-        t = self.manifest["tasks"][0]; t["test_cmd"] = f"test ! -e {flag} && touch {flag} && {t['test_cmd']}"
+        t = self.manifest["tasks"][0]; t["test_cmd"] = f"test ! -e {flag} && touch {flag} && {t['test_cmd']}"; self.start()
         self.assertIn("mutations", self.check()[1])
 
     def warned(self, name): return self.check()[2]["checks"].get(name, {}).get("status") == "warn"

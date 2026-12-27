@@ -14,7 +14,7 @@
 
 Only the standard library. Test, setup and gate commands come from the manifest the owner approved.
 """
-import argparse, json, re, subprocess, sys
+import hashlib, argparse, json, re, subprocess, sys
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -216,6 +216,8 @@ def cmd_validate(m, root, a):
     print("\n".join(f"FAIL {p}" for p in found) or f"PASS {m['wave']}: {len(m['tasks'])} task(s) can run in parallel")
     return bool(found)
 
+def digest(m): return hashlib.sha256(json.dumps(m, sort_keys=True).encode()).hexdigest()
+
 def cmd_worktrees(m, root, a):
     if cmd_validate(m, root, a): return 1
     if run(["git", "check-ignore", "-q", f"{WORKTREES}/x"], root, check=False).returncode: raise Problem(f"add {WORKTREES}/ to .gitignore first")
@@ -229,7 +231,7 @@ def cmd_worktrees(m, root, a):
                 if code: raise Problem(f"setup failed in {wt}:\n{tail(out)}")
         print(f"{t['id']}  {t['branch']}  {wt}")
     lanes = {str(lane(root, t)): t for t in m["tasks"]}
-    (root / WORKTREES / ".active.json").write_text(json.dumps({"manifest": str(Path(a.manifest).resolve()), "seams": m.get("seams", []), "lanes": lanes}, indent=1))
+    (root / WORKTREES / ".active.json").write_text(json.dumps({"manifest": str(Path(a.manifest).resolve()), "digest": digest(m), "seams": m.get("seams", []), "lanes": lanes}, indent=1))
     return 0
 
 def ledger(root):
@@ -243,9 +245,12 @@ def red_shas(m, a):
 
 def cmd_check(m, root, a):
     shas = red_shas(m, a)
-    active = root / WORKTREES / ".active.json"  # check runs the manifest's commands, so only the approved one will do
-    if active.exists() and json.loads(active.read_text())["manifest"] != str(Path(a.manifest).resolve()):
-        raise Problem("this isn't the active wave's manifest. Run `worktrees` on it first if the owner approved it")
+    # check runs the manifest's commands, so only the approved one, with its approved content, will do
+    path, again = root / WORKTREES / ".active.json", "Run `worktrees` on it if the owner approved it"
+    if not path.exists(): raise Problem(f"no wave is active. {again}")
+    active = json.loads(path.read_text())
+    if active["manifest"] != str(Path(a.manifest).resolve()): raise Problem(f"this isn't the active wave's manifest. {again}")
+    if active.get("digest") != digest(m): raise Problem(f"the manifest changed since `worktrees` ran. {again}")
     result = {}
     for t in pick(m, a.task):
         checks, head, sizes = check_task(m, t, root, a.stage, shas.get(t["id"]))
