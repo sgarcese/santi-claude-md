@@ -58,6 +58,18 @@ class Guard(Repo):
         for c in ["git worktree add x", "git worktree remove x", "git remote add o x", "git remote set-url o x", "git remote -v add o x"]:
             with self.subTest(c): self.assertTrue(self.bash(c))
 
+    def test_solo_edits_code_and_tests_but_nothing_else(self):
+        self.assertFalse(self.edit("src/double.py", "solo")); self.assertFalse(self.edit("tests/test_double.py", "solo"))
+        self.assertTrue(self.edit("src/old.py", "solo")); self.assertTrue(self.edit("src/seam.py", "solo")); self.assertTrue(self.bash("git push", role="solo"))
+
+    def test_commit_message_with_apostrophes_in_a_heredoc(self):
+        msg = "git -C /x commit -m \"$(cat <<'EOF'\ntest: it's `fine` (#1)\n\nisn't pushed\nEOF\n)\""
+        self.assertFalse(self.bash(msg)); self.assertFalse(self.bash("git commit -F - <<'EOF'\nit's fine\nEOF"))
+        for c in [msg + " && git push", "git commit -F - <<'EOF'\nit's\nEOF\ngit push", "bash <<'EOF'\nit's; git push\nEOF",
+                  "git commit -m x; bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", "git commit -m x; cat <<'EOF' | sh\ngit push\nEOF",
+                  "git commit -F - <<EOF\n$(git push)\nEOF", "git commit -m x; python3 - <<'EOF'\nit's\nEOF", "git commit --amend -F - <<'EOF'\nit's\nEOF"]:
+            with self.subTest(c): self.assertTrue(self.bash(c))
+
     def test_main_session_is_left_alone(self):
         self.assertFalse(self.bash("git push", role=None)); self.assertFalse(self.edit("src/seam.py", role=None))
 
