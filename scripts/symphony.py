@@ -4,9 +4,10 @@
   validate   MANIFEST                      is the plan safe to run in parallel?
   worktrees  MANIFEST                      one branch and worktree per task
   check      MANIFEST [--task A] [--stage red|green] [--red-sha A=SHA] [--json]
+             --red-sha is the test commit you approved, or the one the build workflow returned
   combined   MANIFEST [--tasks A,B]        merge branches in a scratch worktree, run the full gate
-  ci         MANIFEST --task A --pr N      explicit CI pass on the branch's own SHA
-  args       MANIFEST [--task A] [--stage all|red|green]   input for the build workflow
+  ci         MANIFEST --task A --pr N      one PR for the branch, closing its issue, with an explicit CI pass on its SHA
+  args       MANIFEST [--task A] [--stage all|red|green] [--red-sha A=SHA]   input for the build workflow
   status     [MANIFEST] [--offline]        where the wave is, and the next step
 
 Only the standard library. Test, setup and gate commands come from the manifest the owner approved.
@@ -149,7 +150,9 @@ def check_task(m, t, root, stage, red_sha=None):
         for sha, subject in log:
             if not subject.startswith("test"): break
             red = sha
+        if stage != "red" and not red_sha: record("red_source", False, "taken from the branch's own commit subjects; pass --red-sha", warn=True)
         if not red: record("red", False, "no 'test:' commit")
+        elif stage != "red" and t.get("approve_tests") and not red_sha: record("red", False, "the owner approves these tests, so name the approved commit with --red-sha")
         elif red_sha and not (red == red_sha or git(wt, "rev-parse", red) == git(wt, "rev-parse", "--verify", "-q", red_sha, check=False)): record("red", False, f"the approved test commit {red_sha[:10]} was rewritten")
         else:
             try:
@@ -209,8 +212,13 @@ def ledger(root):
     p = root / WORKTREES / ".checks.json"
     return p, (json.loads(p.read_text()) if p.exists() else {})
 
-def cmd_check(m, root, a):
+def red_shas(m, a):
     shas = dict(x.split("=", 1) for x in a.red_sha)
+    if unknown := set(shas) - {t["id"] for t in pick(m, a.task)}: raise Problem(f"--red-sha names no selected task: {', '.join(sorted(unknown))}")
+    return shas
+
+def cmd_check(m, root, a):
+    shas = red_shas(m, a)
     result = {}
     for t in pick(m, a.task):
         checks, head = check_task(m, t, root, a.stage, shas.get(t["id"]))
@@ -250,15 +258,27 @@ def cmd_combined(m, root, a):
 
 def cmd_ci(m, root, a):
     t = pick(m, a.task)[0]
-    head = json.loads(run(["gh", "pr", "view", str(a.pr), "--json", "headRefOid"], root).stdout)["headRefOid"]
+    pr = json.loads(run(["gh", "pr", "view", str(a.pr), "--json", "headRefOid,headRefName,baseRefName,body,isDraft"], root).stdout)
+    head, wrong = pr["headRefOid"], []
+    if pr["headRefName"] != t["branch"]: wrong.append(f"it comes from {pr['headRefName']}, not {t['branch']}")
+    if pr["baseRefName"] != m["base"]: wrong.append(f"it targets {pr['baseRefName']}, not {m['base']}")
+    if not re.search(rf"\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\s+#{t['issue']}\b", pr["body"] or "", re.I): wrong.append(f"its body needs `Closes #{t['issue']}`")
+    if pr["isDraft"]: wrong.append("it is a draft")
+    branches = {x["branch"] for x in m["tasks"]}
+    for other in json.loads(run(["gh", "pr", "list", "--state", "all", "--limit", "200", "--json", "number,state,headRefName"], root).stdout or "[]"):
+        if other["number"] == a.pr or other["headRefName"] not in branches: continue
+        if other["headRefName"] == t["branch"] and other["state"] != "CLOSED": wrong.append(f"PR {other['number']} already used this branch; one branch, one PR")
+        elif other["state"] == "OPEN": wrong.append(f"PR {other['number']} from the same wave is open; merge one at a time")
+    if wrong: print("\n".join(f"FAIL PR {a.pr}: {w}" for w in wrong)); return 1
     local = git(root, "rev-parse", t["branch"])
     if head != local: print(f"FAIL PR {a.pr} is at {head[:10]}, the checked branch is at {local[:10]}"); return 1
     base = git(root, "rev-parse", m["base"])
     if any(merged(root, m, x, False) for x in m["tasks"] if x is not t) and not ledger(root)[1].get(f"combined/{base}"):
         print(f"FAIL another task has merged since. Update {m['base']} and run the combined gate before the next merge"); return 1
     raw = run(["gh", "pr", "checks", str(a.pr), "--json", "name,bucket"], root, check=False).stdout.strip()
-    checks = {c["name"]: c["bucket"] for c in json.loads(raw or "[]")}
-    bad = [f"{n}: {b}" for n, b in checks.items() if b != "pass"] + [f"{n}: missing" for n in m["ci_checks"] if n not in checks]
+    checks = json.loads(raw or "[]")  # a list, because two workflows can use the same check name
+    names = {c["name"] for c in checks}
+    bad = [f"{c['name']}: {c['bucket']}" for c in checks if c["bucket"] != "pass"] + [f"{n}: missing" for n in m["ci_checks"] if n not in names]
     print("\n".join(f"FAIL {b}" for b in bad) or f"PASS {len(checks)} check(s) on {head[:10]}")
     return bool(bad)
 
@@ -291,7 +311,10 @@ NEXT = {"no worktree": "run `symphony.py worktrees`", "not started": "run the bu
 
 def cmd_args(m, root, a):
     """Prints the build workflow's input, so nobody retypes it."""
-    tasks = [{**t, "worktree": str(lane(root, t)), "model": {"mid": "sonnet", "top": "opus"}[t["tier"]]} for t in pick(m, a.task)]
+    shas = red_shas(m, a)
+    for t in pick(m, a.task):
+        if a.stage == "green" and t.get("approve_tests") and t["id"] not in shas: raise Problem(f"task {t['id']}: pass the approved test commit as --red-sha {t['id']}=SHA")
+    tasks = [{**t, "red_sha": shas.get(t["id"], ""), "worktree": str(lane(root, t)), "model": {"mid": "sonnet", "top": "opus"}[t["tier"]]} for t in pick(m, a.task)]
     print(json.dumps({"wave": m["wave"], "stage": a.stage, "base": m["base"], "seams": m.get("seams", []), "tasks": tasks,
                       "manifest": str(Path(a.manifest).resolve()), "root": str(root), "symphony": str(Path(__file__).resolve())}))
     return 0
@@ -315,7 +338,8 @@ def main():
         if name in ("check", "ci", "args"): s.add_argument("--task", required=name == "ci")
         if name == "check":
             s.add_argument("--stage", choices=("red", "green"), default="green")
-            s.add_argument("--red-sha", action="append", default=[]); s.add_argument("--json", action="store_true")
+            s.add_argument("--json", action="store_true")
+        if name in ("check", "args"): s.add_argument("--red-sha", action="append", default=[])
         if name == "args": s.add_argument("--stage", choices=("all", "red", "green"), default="all")
         if name == "combined": s.add_argument("--tasks")
         if name == "ci": s.add_argument("--pr", type=int, required=True)

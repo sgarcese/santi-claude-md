@@ -55,7 +55,7 @@ Co-touched files, shared with another task: ${(t.co_touched ?? []).join(', ') ||
 Seams, read only: ${seams.join(', ') || 'none'}
 Test command: ${t.test_cmd}`
 
-const check = (t, s) => `python3 ${args.symphony} check ${args.manifest} --task ${t.id} --stage ${s}`
+const check = (t, s, sha) => `python3 ${args.symphony} check ${args.manifest} --task ${t.id} --stage ${s}${sha ? ` --red-sha ${t.id}=${sha}` : ''}`
 const rework = t => findings[t.id]?.length ? `\n\nThis is rework. The owner accepted these findings; address each one and nothing else:\n${findings[t.id].map(f => `- ${typeof f === 'string' ? f : JSON.stringify(f)}`).join('\n')}` : ''
 
 const write = t => agent(`${brief(t)}
@@ -66,10 +66,10 @@ ${t.kind === 'characterize'
 Before you finish, commit your work, then run: ${check(t, t.kind === 'characterize' ? 'green' : 'red')}${rework(t)}`,
   { agentType: 'agent-symphony:test-writer', model: 'opus', label: `tests:${t.id}`, phase: 'Red', schema: STOP })
 
-const build = t => agent(`${brief(t)}
+const build = (t, sha) => agent(`${brief(t)}
 
 The failing tests are committed on this branch. Make them pass with the least code that meets the criteria.
-Before you finish, commit your work, then run: ${check(t, 'green')}${rework(t)}`,
+Before you finish, commit your work, then run: ${check(t, 'green', sha)}${rework(t)}`,
   { agentType: 'agent-symphony:builder', model: t.model, label: `build:${t.id}`, phase: 'Green', schema: STOP })
 
 const review = t => agent(`${brief(t)}
@@ -83,14 +83,14 @@ const halted = (t, r) => !r ? end(t, 'agent died') : r.status === 'stopped' ? en
 
 const results = await pipeline(tasks,
   async t => {
-    if (stage === 'green' && t.kind !== 'characterize') return {}
+    if (stage === 'green' && t.kind !== 'characterize') return { red_sha: t.red_sha }
     const tests = await write(t)
     return halted(t, tests) ?? (t.kind !== 'characterize' && (stage === 'red' || t.approve_tests)
-      ? end(t, 'tests await approval', { tests }) : { tests })
+      ? end(t, 'tests await approval', { tests, red_sha: tests.commits.at(-1) }) : { tests, red_sha: tests.commits.at(-1) })
   },
   async (prev, t) => {
     if (prev.ended || t.kind === 'characterize') return prev
-    const built = await build(t)
+    const built = await build(t, prev.red_sha)
     return halted(t, built) ?? { ...prev, built }
   },
   async (prev, t) => {

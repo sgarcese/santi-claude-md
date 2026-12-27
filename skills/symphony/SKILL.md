@@ -29,16 +29,16 @@ Write the seams and the manifest on one branch and open one small PR.
 
 ## 5. Build
 Run `S args <manifest>` and pass its JSON unchanged as the `args` of `agent-symphony:build`.
-When it returns, treat every claim as unproven. Run `S check <manifest>` yourself, with `--stage red` for tasks that stopped after their tests. Save the workflow result and the check output in `docs/waves/W<n>-stop.md`.
+When it returns, treat every claim as unproven. Run `S check <manifest>` yourself, passing each task's returned `red_sha` as `--red-sha A=<sha>`, and `--stage red` for tasks that stopped after their tests. Save the workflow result and the check output in `docs/waves/W<n>-stop.md`.
 **Stop.** For each task show the state, failed checks, review findings and anything blocked on the owner, then recommend accept, rework or drop.
-- *Tests awaiting approval:* show the tests. Once approved, note the commit SHA, run `S args <manifest> --task A --stage green`, and use `--red-sha A=<sha>` in later checks.
+- *Tests awaiting approval:* show the tests. Once approved, note the commit SHA, run `S args <manifest> --task A --stage green --red-sha A=<sha>`, and use the same `--red-sha` in later checks.
 - *Rework:* same as above, adding `"findings": {"A": [...]}` with only the findings the owner accepted. If the tests themselves are wrong after code exists, drop the branch and restart the lane.
 
 ## 6. Integrate, one PR at a time
 One issue, one branch, one PR. For the first accepted task:
 1. `S combined <manifest> --tasks A,B` over all accepted tasks, to catch branches that only break together.
 2. Push the branch and open its PR. The body has `Closes #N`, the criteria with evidence, a demo you ran yourself, and the models used.
-3. `S ci <manifest> --task A --pr N`. Pending, skipped or missing isn't a pass.
+3. `S ci <manifest> --task A --pr N`. It also confirms this is the branch's only PR, that it closes its issue, and that no other PR from the wave is open. Pending, skipped or missing isn't a pass.
 4. **Stop.** The owner merges. Never merge or enable auto-merge.
 5. Update the local base and run `S combined <manifest>`. `S ci` refuses the next PR until this passes.
 6. Bring the next branch up to date by merging the base into it in its worktree, rerun its check, and repeat.

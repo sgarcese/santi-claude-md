@@ -94,6 +94,26 @@ class Check(Repo):
         self.commit("feat: d (#1)", {"src/double.py": CODE})
         self.assertIn("red", self.check("--red-sha", f"A={sha}")[1])
 
+    def test_approved_tests_must_be_named(self):
+        self.manifest["tasks"][0].update(risk=["auth"], approve_tests=True); self.good()
+        self.assertIn("red", self.check()[1])
+        sha = self.git("rev-parse", "HEAD~1", cwd=self.wt)
+        code, failed, out = self.check("--red-sha", f"A={sha}"); self.assertEqual((code, failed), (0, set()), out)
+
+    def test_unknown_task_in_red_sha(self):
+        self.good()
+        self.assertNotEqual(self.run_cli("check", "docs/waves/W1.json", "--red-sha", "Z=abc").returncode, 0)
+
+    def test_builder_adding_a_test_commit(self):
+        self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST})
+        sha = self.git("rev-parse", "HEAD", cwd=self.wt)
+        self.commit("test: weaker (#1)", {"tests/test_double.py": TEST.replace("4", "double(2)")})
+        self.commit("feat: d (#1)", {"src/double.py": CODE})
+        self.assertIn("red", self.check("--red-sha", f"A={sha}")[1])
+
+    def test_red_commit_taken_from_the_branch_is_flagged(self):
+        self.good(); self.assertEqual(self.check()[2]["checks"]["red_source"]["status"], "warn")
+
     def test_uncommitted_work(self):
         self.good(); self.write("src/double.py", "oops", self.wt)
         self.assertIn("clean", self.check()[1])
@@ -148,14 +168,27 @@ class Combined(Repo):
         self.assertNotIn("_combined", self.git("worktree", "list"))
 
 class Ci(Repo):
-    def ci(self, checks, head=None):
+    def ci(self, checks, head=None, prs=None, **pr):
         self.good(); bin_ = self.repo.parent / "bin"; bin_.mkdir(exist_ok=True)
         head = head or self.git("rev-parse", "feat/1-double")
-        (bin_ / "gh").write_text(f"#!/bin/sh\ncase \"$2\" in checks) echo '{json.dumps(checks)}';; list) echo '[]';; view) echo '{json.dumps({'headRefOid': head})}';; esac\n")
+        view = {"headRefOid": head, "headRefName": "feat/1-double", "baseRefName": "main", "body": "Closes #1", "isDraft": False, **pr}
+        prs = prs if prs is not None else [{"number": 7, "state": "OPEN", "headRefName": "feat/1-double"}]
+        (bin_ / "gh").write_text(f"#!/bin/sh\ncase \"$*\" in *checks*) echo '{json.dumps(checks)}';; *list*'state all'*) echo '{json.dumps(prs)}';; *list*) echo '[]';; *view*) echo '{json.dumps(view)}';; esac\n")
         (bin_ / "gh").chmod(0o755)
         return self.run_cli("ci", "docs/waves/W1.json", "--task", "A", "--pr", "7", env={"PATH": f"{bin_}:{ENV['PATH']}"}).returncode
 
     def test_explicit_pass(self): self.assertEqual(self.ci([{"name": "ci", "bucket": "pass"}]), 0)
+    def test_failing_check_hidden_by_a_passing_one_of_the_same_name(self):
+        self.assertEqual(self.ci([{"name": "ci", "bucket": "fail"}, {"name": "ci", "bucket": "pass"}]), 1)
+    def test_pr_must_close_its_issue(self):
+        ok = [{"name": "ci", "bucket": "pass"}]
+        self.assertEqual(self.ci(ok, body="Closes #12"), 1)
+    def test_pr_targets_the_base(self): self.assertEqual(self.ci([{"name": "ci", "bucket": "pass"}], baseRefName="feat/2-b"), 1)
+    def test_one_pr_per_branch(self):
+        self.assertEqual(self.ci([{"name": "ci", "bucket": "pass"}], prs=[{"number": n, "state": s, "headRefName": "feat/1-double"} for n, s in ((7, "OPEN"), (5, "MERGED"))]), 1)
+    def test_one_open_pr_at_a_time(self):
+        self.manifest["tasks"].append(task(id="B", issue=2, branch="feat/2-b", owned=["src/b.py"], tests=["tests/test_b.py"]))
+        self.assertEqual(self.ci([{"name": "ci", "bucket": "pass"}], prs=[{"number": 7, "state": "OPEN", "headRefName": "feat/1-double"}, {"number": 8, "state": "OPEN", "headRefName": "feat/2-b"}]), 1)
     def test_pending(self): self.assertEqual(self.ci([{"name": "ci", "bucket": "pending"}]), 1)
     def test_no_checks(self): self.assertEqual(self.ci([]), 1)
     def test_required_check_missing(self): self.assertEqual(self.ci([{"name": "other", "bucket": "pass"}]), 1)
@@ -194,5 +227,11 @@ class Args(Repo):
         self.start(); r = self.run_cli("args", "docs/waves/W1.json", "--stage", "all")
         t = json.loads(r.stdout)["tasks"][0]
         self.assertEqual((t["worktree"], t["model"]), (str(self.wt), "sonnet"))
+
+    def test_green_on_an_approved_task_needs_the_sha(self):
+        self.manifest["tasks"][0].update(risk=["auth"], approve_tests=True); self.start()
+        go = lambda *x: self.run_cli("args", "docs/waves/W1.json", "--stage", "green", *x)
+        self.assertNotEqual(go().returncode, 0)
+        self.assertEqual(json.loads(go("--red-sha", "A=abc").stdout)["tasks"][0]["red_sha"], "abc")
 
 if __name__ == "__main__": unittest.main()

