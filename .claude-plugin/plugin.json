@@ -1,5 +1,9 @@
 {
   "name": "agent-symphony",
   "version": "0.1.0",
-  "description": "Runs a delivery lifecycle as waves of agents: spike, plan, build, retro. Hooks and scripts enforce the rules, and the owner rules at every stop."
+  "description": "Runs a delivery lifecycle as waves of agents: spike, plan, build, retro. Hooks and scripts enforce the rules, and the owner rules at every stop.",
+  "license": "MIT",
+  "author": {
+    "name": "Santiago Garces Escobar"
+  }
 }
