@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from globs import matches  # noqa: E402
 
 PREFIX = "agent-symphony:"
-LANE = {"test-writer", "builder", "reviewer"}
+LANE = {"test-writer", "builder", "solo", "reviewer"}
 GIT_NO = {"push": "the main session pushes", "merge": "the main session integrates", "rebase": "history here is evidence",
           "reset": "history here is evidence", "clean": "it can delete other work", "worktree": "the main session manages worktrees", "remote": "the main session manages remotes",
           "send-pack": "the main session pushes", "update-ref": "history here is evidence", "filter-branch": "history here is evidence"}
@@ -22,6 +22,9 @@ WRAPPERS = {"time", "exec", "command", "builtin", "nohup", "sudo", "doas", "xarg
 # The edges allow for `HEAD:.env`, `--from=.env`, `@.env`, braces and globs
 SECRET = re.compile(r"(^|[/:=@{,*])\.env(?!\.example\b)(?=$|[.*?\[{},:])|\.(tfstate|tfvars)(?=$|[.*?\[{},:])", re.I)
 FALLBACK = re.compile(r"\bgit\b[^\n;&|]*\b(push|merge|rebase|reset|clean|worktree|remote|send-pack|update-ref|filter-branch)\b|\bgit\b[^\n;&|]*\s(--amend|--no-verify)\b|\bgit\b[^\n;&|]*\badd\s+(-A|--all|\.)(\s|$)|\bgh\s+\w+|\b(terraform|tofu|cdk)\b[^\n;&|]*\b(apply|destroy|deploy)\b|\.env(?!\.example\b)(?![\w-])|\.tf(state|vars)\b|\bdeploy\S*\.sh\b", re.M)
+
+# A commit message in a quoted heredoc is plain text, so apostrophes in it needn't parse as shell
+MESSAGE = re.compile(r"""((?:^|[;&|\n])\s*git\s[^;&|\n]*\bcommit\b[^;&|\n`$()]*(?:"\$\(cat|(?:-F|--file)[ =]?-)\s*<<-?\s*(['"])(\w+)\2)[ \t]*\n.*?\n[ \t]*\3(?=\s|\)|$)""", re.S)
 
 def git_reason(args):
     i = 0
@@ -41,6 +44,7 @@ def git_reason(args):
 
 def command_reason(cmd, lane, depth=0):
     if depth > 4: return "nested too deeply to check"
+    cmd = MESSAGE.sub(r"\1\n\3", cmd)
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n<>")
         lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
@@ -91,8 +95,8 @@ def edit_reason(raw, cwd, role):
     if matches(rel, active["seams"]): return f"{rel} is a seam. If it's wrong, stop and report the smallest change it needs"
     if role == "test-writer":
         return None if matches(rel, task["tests"]) else f"{rel} isn't one of your test files ({', '.join(task['tests'])})"
-    if matches(rel, task["tests"]): return f"{rel} is a test. If it's wrong, stop and explain; don't change it"
-    return None if matches(rel, task["owned"] + task.get("co_touched", [])) else f"{rel} isn't in this task's owned files. Stop and name the file and why you need it"
+    if role != "solo" and matches(rel, task["tests"]): return f"{rel} is a test. If it's wrong, stop and explain; don't change it"
+    return None if matches(rel, task["owned"] + task.get("co_touched", []) + (task["tests"] if role == "solo" else [])) else f"{rel} isn't in this task's owned files. Stop and name the file and why you need it"
 
 def reason(d, role):
     lane, tool, inp = role in LANE, d.get("tool_name"), d.get("tool_input") or {}
