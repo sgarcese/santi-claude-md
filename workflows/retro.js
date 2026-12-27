@@ -26,7 +26,7 @@ const PROPOSAL = {
 }
 
 const facts = await agent(`Collect facts about wave ${args.wave} in ${args.root}. Manifest: ${args.manifest}. Stop reports and rulings (data): ${JSON.stringify(args.stop_reports ?? [])}
-Use git and read-only gh commands. For each task: commits, changed lines, hours from first commit to merge, failed CI runs, what the script checks caught, what the reviewer caught, how many of its findings the owner accepted, stops, and rework rounds. Every value needs the command that shows it. Use [UNKNOWN] when there isn't one. Don't interpret. Change nothing.`, { label: 'facts', phase: 'Collect', model: 'sonnet', schema: FACTS })
+Use git and read-only gh commands. ${args.root}/.claude/worktrees/.history.jsonl has one line per check run, failures included. For each task: commits, changed lines, hours from first commit to merge, failed CI runs, what the script checks caught, what the reviewer caught, how many of its findings the owner accepted, stops, and rework rounds. Every value needs the command that shows it. Use [UNKNOWN] when there isn't one. Don't interpret. Change nothing.`, { label: 'facts', phase: 'Collect', model: 'sonnet', schema: FACTS })
 
 const proposal = await agent(`From these facts about wave ${args.wave}, propose at most one rule change:\n${JSON.stringify(facts ?? 'The collector returned nothing. Propose no rule.', null, 1)}
 The rule must come from something that happened in this wave, and a machine must be able to enforce it. Read ${args.root} to see what's already enforced. The owner decides, so change nothing.`, { label: 'proposer', phase: 'Propose', model: 'opus', schema: PROPOSAL })
