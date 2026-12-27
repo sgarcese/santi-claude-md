@@ -13,6 +13,7 @@
 Only the standard library. Test, setup and gate commands come from the manifest the owner approved.
 """
 import argparse, json, re, subprocess, sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -144,6 +145,7 @@ def check_task(m, t, root, stage, red_sha=None):
                 target.write_text(original)
             if mcode == 0: survived.append(f"{n}: tests still pass with {mu['file']} broken")
             elif mcode in (124, 126, 127): survived.append(f"{n}: tests could not run: {tail(mout, 2)}")
+        if shell(t["test_cmd"], wt)[0]: survived.append("the tests fail on the restored code too, so the breaks prove nothing")
         record("mutations", not survived, "; ".join(survived) or f"{len(t['mutations'])} of {len(t['mutations'])} breaks caught")
     else:
         red = None  # the last of the test commits that come before any code
@@ -227,6 +229,10 @@ def cmd_check(m, root, a):
     if path.parent.exists():
         for tid, r in result.items(): seen[f"{m['wave']}/{tid}/{a.stage}"] = {"head": r["head"], "passed": r["passed"]}
         path.write_text(json.dumps(seen, indent=1))
+        with open(path.with_name(".history.jsonl"), "a") as f:  # every run, so the retro can see what failed on the way
+            for tid, r in result.items():
+                f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "wave": m["wave"], "task": tid, "stage": a.stage, "head": r["head"],
+                                    "passed": r["passed"], "failed": [n for n, c in r["checks"].items() if c["status"] == "fail"]}) + "\n")
     if a.json: print(json.dumps({"wave": m["wave"], "tasks": result}, indent=1))
     else:
         for tid, r in result.items():

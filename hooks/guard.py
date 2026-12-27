@@ -30,6 +30,8 @@ def git_reason(args):
         i += 2 if args[i] in GIT_VALUE else 1
     if i >= len(args): return None
     verb, rest = args[i], args[i + 1:]
+    if verb == "worktree" and rest[:1] == ["list"]: return None
+    if verb == "remote" and (rest in ([], ["-v"], ["--verbose"]) or rest[:1] == ["get-url"]): return None
     if verb in GIT_NO: return f"no `git {verb}`: {GIT_NO[verb]}"
     if verb == "add" and any(r in ("-A", "--all", "-u", "--update", ".", "./", "*", ":/") for r in rest): return "stage your own files by path, never everything"
     if verb == "commit":
