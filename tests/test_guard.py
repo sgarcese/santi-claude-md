@@ -86,7 +86,7 @@ class Guard(Repo):
 
     def test_quotes_nested_in_a_substitution_do_not_hide_a_command(self):
         for opening, closing in [('echo "$(echo "', '")"'), ('echo "${x:-"', '"}"'), ('echo "`echo "', '"`"')]:
-            c = f"{opening}\ngit commit -F - <<'EOF'\n{closing}; git push; echo \"\nEOF\n\""
+            c = f"{opening}\ngit commit -F - <<'EOF'\n{closing}; git push\nEOF\n"
             with self.subTest(c): self.assertTrue(self.bash(c))
 
     def test_lanes_cannot_approve_their_own_wave(self):

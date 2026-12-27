@@ -30,15 +30,23 @@ def without_message(cmd):
     """Drops the first such message, but only where the shell would really start a heredoc: outside quotes and other heredocs."""
     m = MESSAGE.search(cmd)
     before = cmd[:m.end(1)] if m else ""
-    if not m or re.search(r"<<|\\|\$'|#", before): return cmd
+    if not m or re.search(r"<<|\\|\$|`|#", before): return cmd
     try: shlex.split(before)
     except ValueError: return cmd
     return cmd[:m.end(2)] + "\n" + m[4] + cmd[m.end():]
 
+def leaves_worktree(arg, base):
+    """`git diff` prints any file on disk when a path is outside the repository, so paths have to stay in it."""
+    if arg.startswith("~") or "$" in arg or "`" in arg or re.search(r"\{[^}]*,", arg): return True
+    if not arg.startswith("/") and ".." not in arg.split("/"): return False
+    top = next((p for p in (base, *base.parents) if (p / ".git").exists()), base)
+    return top not in (path := Path(os.path.realpath(base / arg)), *path.parents)
+
 def git_reason(args):
-    i = 0
+    i, base = 0, Path.cwd()
     while i < len(args) and args[i].startswith("-"):
         if any(re.match(r"alias\.|core\.hookspath", a, re.I) for a in args[i:i + 2]): return "don't set git aliases or hook paths on the command line"
+        if args[i] == "-C" and i + 1 < len(args): base = Path(os.path.realpath(base / args[i + 1]))
         i += 2 if args[i] in GIT_VALUE else 1
     if i >= len(args): return None
     verb, rest = args[i], args[i + 1:]
@@ -46,6 +54,7 @@ def git_reason(args):
     if verb == "remote" and (rest in ([], ["-v"], ["--verbose"]) or rest[:1] == ["get-url"]): return None
     if verb in GIT_NO: return f"no `git {verb}`: {GIT_NO[verb]}"
     if any(re.match(r"--(ou|ext-d|no-ind)", r) for r in rest): return "read history with plain git output; don't write files or run helpers through it"
+    if verb == "diff" and (out := next((r for r in rest if not r.startswith("-") and leaves_worktree(r, base)), None)): return f"{out} may be outside this worktree. Name files by their path inside it"
     if verb == "add" and any(r in ("-A", "--all", "-u", "--update", ".", "./", "*", ":/") for r in rest): return "stage your own files by path, never everything"
     if verb == "commit":
         for r in rest:
@@ -69,9 +78,11 @@ def command_reason(cmd, lane, depth=0):
     for seg in segments + [now]:
         for tok in seg:
             if SECRET.search(tok): return f"{tok} can hold secrets"
+            if lane and ".active.json" in tok: return "the main session records which wave is approved"
             if "$(" in tok or "`" in tok:
                 for inner in re.findall(r"\$\((.*)\)|`([^`]*)`", tok, re.S):
                     if why := command_reason(inner[0] or inner[1], lane, depth + 1): return why
+        if lane and any(os.path.basename(t) == "symphony.py" and seg[n + 1:n + 2] != ["check"] for n, t in enumerate(seg)): return "agents only run `symphony.py check`"
         while seg and (seg[0] in KEYWORDS or seg[0] == "$" or re.match(r"\w+=", seg[0])): seg = seg[1:]
         if not seg: continue
         tries = range(len(seg)) if os.path.basename(seg[0]) in WRAPPERS else (0,)
@@ -110,7 +121,9 @@ def edit_reason(raw, cwd, role):
 
 def reason(d, role):
     lane, tool, inp = role in LANE, d.get("tool_name"), d.get("tool_input") or {}
-    if tool == "Bash": return command_reason(inp["command"], lane)
+    if tool == "Bash":
+        if os.path.isdir(d.get("cwd") or ""): os.chdir(d["cwd"])
+        return command_reason(inp["command"], lane)
     path = inp.get("file_path") or inp.get("notebook_path")
     if tool == "Read": return f"{path} can hold secrets" if path and SECRET.search(path) else None
     if tool == "Grep":

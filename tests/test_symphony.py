@@ -136,7 +136,7 @@ class Check(Repo):
     def test_mutations_do_not_count_if_the_suite_breaks_meanwhile(self):
         self.characterize("self.assertTrue(allowed(2)); self.assertFalse(allowed(3))")
         flag = self.repo / "used"  # passes once, then fails whatever the code does, like a database that went away
-        t = self.manifest["tasks"][0]; t["test_cmd"] = f"test ! -e {flag} && touch {flag} && {t['test_cmd']}"
+        t = self.manifest["tasks"][0]; t["test_cmd"] = f"test ! -e {flag} && touch {flag} && {t['test_cmd']}"; self.start()
         self.assertIn("mutations", self.check()[1])
 
     def warned(self, name): return self.check()[2]["checks"].get(name, {}).get("status") == "warn"
