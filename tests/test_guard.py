@@ -77,6 +77,23 @@ class Guard(Repo):
             with self.subTest(c): self.assertTrue(self.bash(c))
         self.assertFalse(self.bash("git log --oneline --stat main..HEAD"))
 
+    def test_git_diff_stays_inside_the_worktree(self):
+        g = f"git -C {self.wt} diff "
+        for c in ["/etc/hosts /dev/null", "-- /etc/hosts /dev/null", "~/.ssh/config x", "../../../../../x src/a.py", "$HOME/x /dev/null", "{/etc/hosts,/dev/null}", "main -- src/../../../../../x"]:
+            with self.subTest(c): self.assertTrue(self.bash(g + c))
+        for c in ["main...HEAD", "HEAD~1 HEAD -- src/double.py", "--stat main..HEAD", f"main -- {self.wt}/src/double.py", "HEAD@{1}"]:
+            with self.subTest(c): self.assertFalse(self.bash(g + c))
+
+    def test_quotes_nested_in_a_substitution_do_not_hide_a_command(self):
+        for opening, closing in [('echo "$(echo "', '")"'), ('echo "${x:-"', '"}"'), ('echo "`echo "', '"`"')]:
+            c = f"{opening}\ngit commit -F - <<'EOF'\n{closing}; git push; echo \"\nEOF\n\""
+            with self.subTest(c): self.assertTrue(self.bash(c))
+
+    def test_lanes_cannot_approve_their_own_wave(self):
+        for c in ["python3 /p/scripts/symphony.py worktrees docs/waves/W1.json", "echo {} > .claude/worktrees/.active.json", "/p/symphony.py combined m.json"]:
+            with self.subTest(c): self.assertTrue(self.bash(c))
+        self.assertFalse(self.bash("python3 /p/scripts/symphony.py check m.json --task A"))
+
     def test_main_session_is_left_alone(self):
         self.assertFalse(self.bash("git push", role=None)); self.assertFalse(self.edit("src/seam.py", role=None))
 
