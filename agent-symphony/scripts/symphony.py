@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Decides whether a wave's work passes. Run it yourself at every stop; an agent's word isn't a result.
 
+  classify   FACTS                         how much process each issue gets, from the triage workflow's facts
   validate   MANIFEST                      is the plan safe to run in parallel?
   worktrees  MANIFEST                      one branch and worktree per task
   check      MANIFEST [--task A] [--stage red|green] [--red-sha A=SHA] [--json]
@@ -8,6 +9,7 @@
   combined   MANIFEST [--tasks A,B]        merge branches in a scratch worktree, run the full gate
   ci         MANIFEST --task A --pr N      one PR for the branch, closing its issue, with an explicit CI pass on its SHA
   args       MANIFEST [--task A] [--stage all|red|green] [--red-sha A=SHA]   input for the build workflow
+  permissions MANIFEST                     permission rules the agents need, for the owner to review
   status     [MANIFEST] [--offline]        where the wave is, and the next step
 
 Only the standard library. Test, setup and gate commands come from the manifest the owner approved.
@@ -18,10 +20,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from globs import is_literal, matches, overlap  # noqa: E402
+import levels  # noqa: E402
 
 MAX_TASKS, MAX_LINES, TIMEOUT = 3, 400, 900
 WORKTREES = ".claude/worktrees"
 SKIP = re.compile(r"\.(?:skip|only|todo)\(|\b(?:xit|xdescribe)\(|@(?:unittest|pytest\.mark)\.(?:skip|xfail)\w*|\bpytest\.(?:skip|xfail)\(|self\.skipTest\(")
+LOCKFILE = re.compile(r"(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|poetry\.lock|Cargo\.lock|go\.sum)$")
 GATE_OFF = re.compile(r"continue-on-error:\s*true|\|\|\s*true")
 SKIPPED_OUTPUT = re.compile(r"\b[1-9]\d*\s+skipped\b|\bskipped[= ]+[1-9]\d*", re.I)
 
@@ -79,6 +83,7 @@ def problems(m, root):
             if not t.get(key): out.append(f"{name}: no {key}")
         if t.get("tier") not in ("mid", "top"): out.append(f"{name}: tier is mid or top")
         if t.get("tier") == "mid" and not t.get("gate"): out.append(f"{name}: mid tier but names no gate that would catch a wrong turn")
+        out += level_problems(t, name)
         if t.get("risk") and not t.get("approve_tests"): out.append(f"{name}: touches {', '.join(t['risk'])}, so approve_tests must be true")
         if t.get("kind") == "characterize":
             if not t.get("mutations"): out.append(f"{name}: tests for existing code need mutations that must make them fail")
@@ -94,6 +99,13 @@ def problems(m, root):
                     if overlap(x, y): out.append(f"tasks {a['id']} and {b['id']} both own {x} / {y}; split them, or declare the file co_touched in both")
     return out
 
+def level_problems(t, name):
+    level = t.get("level", "standard")
+    if level not in ("light", "standard"): return [f"{name}: level is light or standard. Direct work needs no wave, and a spike comes before one"]
+    if level == "standard": return []
+    facts = {"files": (t.get("owned") or t.get("tests", [])) + t.get("co_touched", []), "code_lines": t.get("estimated_lines", 0), "risk": t.get("risk", []), "unknowns": [], "owner_questions": [], "changes": t.get("changes", []), "gate": t.get("gate")}
+    return [f"{name}: needs level standard: {why}" for need, why, hard in levels.reasons(facts) if need == "standard" and (hard or not t.get("level_ruling"))]
+
 # ---- check
 
 def count(pattern, root, ref, paths):
@@ -104,13 +116,13 @@ def check_task(m, t, root, stage, red_sha=None):
     def record(name, ok, detail="", warn=False):
         checks[name] = {"status": "pass" if ok else "warn" if warn else "fail", "detail": detail}
     if not wt.exists():
-        record("worktree", False, f"{wt} does not exist"); return checks, None
+        record("worktree", False, f"{wt} does not exist"); return checks, None, {}
     dirty = git(wt, "status", "--porcelain")
     record("clean", not dirty, dirty)
     branch = git(wt, "branch", "--show-current")
     record("branch", branch == t["branch"], branch or "detached")
     head = git(wt, "rev-parse", "HEAD")
-    if dirty or branch != t["branch"]: return checks, head
+    if dirty or branch != t["branch"]: return checks, head, {}
     base = git(wt, "merge-base", m["base"], "HEAD")
     log = [l.split("\t", 1) for l in git(wt, "log", "--reverse", "--format=%H\t%s", f"{base}..HEAD").splitlines()]
     changed = [p for p in git(wt, "diff", "--name-only", "--no-renames", f"{base}..HEAD").splitlines() if p]
@@ -125,9 +137,19 @@ def check_task(m, t, root, stage, red_sha=None):
     record("commits", len(log) >= need and tests_first, f"{len(log)} commits; the first must be 'test:'" + (f", got {log[0][1]!r}" if log else ""))
     suspects = [p for p in changed if matches(p, t["tests"]) or re.search(r"(^|/)(tests?|__tests__|\.github)/|\.(test|spec)\.|conftest|(vitest|jest|playwright)\.config|pytest\.ini", p)]
     grew = [f"{label} {count(rx, wt, base, suspects)} -> {count(rx, wt, 'HEAD', suspects)}" for label, rx in (("skip markers", SKIP), ("disabled gates", GATE_OFF)) if count(rx, wt, "HEAD", suspects) > count(rx, wt, base, suspects)]
-    added = [l for l in git(wt, "diff", "--shortstat", f"{base}..HEAD").split(",") if "insertion" in l or "deletion" in l]
-    lines = sum(int(re.search(r"\d+", l).group()) for l in added)
-    record("size", lines <= MAX_LINES, f"{lines} changed lines", warn=True)
+    sizes = {"code_lines": 0, "test_lines": 0}
+    for plus, minus, path in (l.split("\t", 2) for l in git(wt, "diff", "--numstat", "--no-renames", f"{base}..HEAD").splitlines()):
+        if plus != "-" and not LOCKFILE.search(path): sizes["test_lines" if matches(path, t["tests"]) else "code_lines"] += int(plus) + int(minus)
+    code_lines, test_lines = sizes["code_lines"], sizes["test_lines"]
+    record("size", code_lines + test_lines <= MAX_LINES, f"{code_lines + test_lines} changed lines", warn=True)
+    if t.get("level") == "light":
+        touchy = [p for p in changed if levels.sensitive(p)]
+        grown = code_lines > levels.LIGHT_LINES and not t.get("level_ruling")
+        record("level", not touchy and not grown, f"too light for sensitive files: {', '.join(touchy)}" if touchy else f"{code_lines} lines of code, over the light limit of {levels.LIGHT_LINES}")
+    if stage != "red" and not characterize:
+        record("test_size", test_lines <= max(100, 5 * code_lines), f"{test_lines} lines of tests for {code_lines} of code; are they all needed?", warn=True)
+    prose = [l for l in git(wt, "diff", "-U0", f"{base}..HEAD", "--", *[p for p in changed if matches(p, t["tests"])]).splitlines() if re.match(r"\+.*\.(md|mdx|rst)\b", l)] if any(matches(p, t["tests"]) for p in changed) else []
+    record("prose_tests", not prose, "tests that read docs break on harmless edits; leave wording to the reviewer: " + "; ".join(l[1:].strip()[:80] for l in prose[:3]), warn=True)
 
     if characterize:
         code, out = shell(t["test_cmd"], wt)
@@ -152,7 +174,7 @@ def check_task(m, t, root, stage, red_sha=None):
         for sha, subject in log:
             if not subject.startswith("test"): break
             red = sha
-        if stage != "red" and not red_sha: record("red_source", False, "taken from the branch's own commit subjects; pass --red-sha", warn=True)
+        if stage != "red" and not red_sha and t.get("level") != "light": record("red_source", False, "taken from the branch's own commit subjects; pass --red-sha", warn=True)
         if not red: record("red", False, "no 'test:' commit")
         elif stage != "red" and t.get("approve_tests") and not red_sha: record("red", False, "the owner approves these tests, so name the approved commit with --red-sha")
         elif red_sha and not (red == red_sha or git(wt, "rev-parse", red) == git(wt, "rev-parse", "--verify", "-q", red_sha, check=False)): record("red", False, f"the approved test commit {red_sha[:10]} was rewritten")
@@ -176,7 +198,7 @@ def check_task(m, t, root, stage, red_sha=None):
     record("skips", not grew, "; ".join(grew))
     left = git(wt, "status", "--porcelain")
     record("left_clean", not left, left)
-    return checks, head
+    return checks, head, sizes
 
 def ok(checks):
     return all(c["status"] != "fail" for c in checks.values())
@@ -207,7 +229,7 @@ def cmd_worktrees(m, root, a):
                 if code: raise Problem(f"setup failed in {wt}:\n{tail(out)}")
         print(f"{t['id']}  {t['branch']}  {wt}")
     lanes = {str(lane(root, t)): t for t in m["tasks"]}
-    (root / WORKTREES / ".active.json").write_text(json.dumps({"manifest": str(a.manifest), "seams": m.get("seams", []), "lanes": lanes}, indent=1))
+    (root / WORKTREES / ".active.json").write_text(json.dumps({"manifest": str(Path(a.manifest).resolve()), "seams": m.get("seams", []), "lanes": lanes}, indent=1))
     return 0
 
 def ledger(root):
@@ -221,10 +243,13 @@ def red_shas(m, a):
 
 def cmd_check(m, root, a):
     shas = red_shas(m, a)
+    active = root / WORKTREES / ".active.json"  # check runs the manifest's commands, so only the approved one will do
+    if active.exists() and json.loads(active.read_text())["manifest"] != str(Path(a.manifest).resolve()):
+        raise Problem("this isn't the active wave's manifest. Run `worktrees` on it first if the owner approved it")
     result = {}
     for t in pick(m, a.task):
-        checks, head = check_task(m, t, root, a.stage, shas.get(t["id"]))
-        result[t["id"]] = {"passed": ok(checks), "stage": a.stage, "head": head, "checks": checks}
+        checks, head, sizes = check_task(m, t, root, a.stage, shas.get(t["id"]))
+        result[t["id"]] = {"passed": ok(checks), "stage": a.stage, "head": head, "level": t.get("level", "standard"), "sizes": sizes, "checks": checks}
     path, seen = ledger(root)
     if path.parent.exists():
         for tid, r in result.items(): seen[f"{m['wave']}/{tid}/{a.stage}"] = {"head": r["head"], "passed": r["passed"]}
@@ -232,7 +257,7 @@ def cmd_check(m, root, a):
         with open(path.with_name(".history.jsonl"), "a") as f:  # every run, so the retro can see what failed on the way
             for tid, r in result.items():
                 f.write(json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "wave": m["wave"], "task": tid, "stage": a.stage, "head": r["head"],
-                                    "passed": r["passed"], "failed": [n for n, c in r["checks"].items() if c["status"] == "fail"]}) + "\n")
+                                    "level": r["level"], **r["sizes"], "passed": r["passed"], "failed": [n for n, c in r["checks"].items() if c["status"] == "fail"]}) + "\n")
     if a.json: print(json.dumps({"wave": m["wave"], "tasks": result}, indent=1))
     else:
         for tid, r in result.items():
@@ -315,6 +340,25 @@ NEXT = {"no worktree": "run `symphony.py worktrees`", "not started": "run the bu
         "unchecked": "run `symphony.py check`", "failed": "read the failed checks, then rule: rework or drop",
         "checked": "owner to rule: accept, rework or drop. Then open the PR", "merged": "merged"}
 
+def cmd_classify(_, root, a):
+    issues = json.loads(Path(a.manifest).read_text())["issues"]
+    for f in issues:
+        missing = [k for k in ("issue", "title", "files", "code_lines", "risk", "unknowns", "owner_questions", "changes", "gate") if k not in f]
+        if missing: raise Problem(f"issue {f.get('issue', '?')} is missing {', '.join(missing)}")
+        level, why = levels.classify(f)
+        print(f"#{f['issue']} {f['title']}: {level}. {'; '.join(why)}" + (f". After #{', #'.join(map(str, f['depends_on']))}" if f.get("depends_on") else ""))
+        for q in f["owner_questions"]: print(f"    Ask first: {q}")
+    return 0
+
+def cmd_permissions(m, root, a):
+    """Narrow rules for the commands this wave runs. The owner reads them and decides whether to add them."""
+    rules = [f"Bash(python3 {Path(__file__).resolve()} check {Path(a.manifest).resolve()} *)"]
+    for t in m["tasks"]:
+        rules += [f"Bash(git -C {lane(root, t)} {verb} *)" for verb in ("status", "log", "diff", "show", "add", "commit")]
+    for command in [t["test_cmd"] for t in m["tasks"]] + [m["gate"]]:
+        rules += [f"Bash({part.strip(' ()')})" for part in re.split(r"&&|\|\||;", command) if part.strip(" ()") and not re.match(r"[\s(]*cd\s", part)]
+    print(json.dumps(list(dict.fromkeys(rules)), indent=1)); return 0
+
 def cmd_args(m, root, a):
     """Prints the build workflow's input, so nobody retypes it."""
     shas = red_shas(m, a)
@@ -338,7 +382,7 @@ def cmd_status(m, root, a):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
-    for name in ("validate", "worktrees", "check", "combined", "ci", "status", "args"):
+    for name in ("validate", "worktrees", "check", "combined", "ci", "status", "args", "classify", "permissions"):
         s = sub.add_parser(name)
         s.add_argument("manifest", nargs="?" if name == "status" else None)
         if name in ("check", "ci", "args"): s.add_argument("--task", required=name == "ci")
@@ -356,7 +400,7 @@ def main():
         if a.command == "status" and not a.manifest:
             waves = sorted((root / "docs/waves").glob("W*.json"), key=lambda f: [int(n) for n in re.findall(r"\d+", f.stem)])
             a.manifest = waves[-1] if waves else None
-        m = json.loads(Path(a.manifest).read_text()) if a.manifest else None
+        m = json.loads(Path(a.manifest).read_text()) if a.manifest and a.command != "classify" else None
         return int(bool(globals()[f"cmd_{a.command}"](m, root, a)))
     except (Problem, OSError, ValueError, KeyError) as e:
         print(f"ERROR {type(e).__name__}: {e}", file=sys.stderr); return 2 if not isinstance(e, Problem) else 1

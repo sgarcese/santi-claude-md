@@ -1,6 +1,6 @@
 export const meta = {
   name: 'build',
-  description: 'Build one wave: failing tests, then code, then review, one worktree per task',
+  description: 'Build one wave, one worktree per task: failing tests, then code, then a fresh review. Light tasks use one builder',
   whenToUse: 'After the owner approved a wave manifest and the seams are merged. Pass the output of `symphony.py args`.',
   phases: [
     { title: 'Red', detail: 'one test-writer per task', model: 'opus' },
@@ -72,6 +72,13 @@ The failing tests are committed on this branch. Make them pass with the least co
 Before you finish, commit your work, then run: ${check(t, 'green', sha)}${rework(t)}`,
   { agentType: 'agent-symphony:builder', model: t.model, label: `build:${t.id}`, phase: 'Green', schema: STOP })
 
+const solo = t => agent(`${brief(t)}
+
+This is a light task: you write the tests and the code. Commit the failing tests first, on their own.
+Before you finish, commit your work, then run: ${check(t, 'green')}${rework(t)}`,
+  { agentType: 'agent-symphony:solo', model: t.model, label: `solo:${t.id}`, phase: 'Green', schema: STOP })
+const light = t => t.level === 'light' && t.kind !== 'characterize'
+
 const review = t => agent(`${brief(t)}
 
 Review the branch: run git -C ${t.worktree} log --stat ${args.base}..HEAD, then git -C ${t.worktree} diff ${args.base}...HEAD
@@ -83,6 +90,7 @@ const halted = (t, r) => !r ? end(t, 'agent died') : r.status === 'stopped' ? en
 
 const results = await pipeline(tasks,
   async t => {
+    if (light(t)) return {}
     if (stage === 'green' && t.kind !== 'characterize') return { red_sha: t.red_sha }
     const tests = await write(t)
     return halted(t, tests) ?? (t.kind !== 'characterize' && (stage === 'red' || t.approve_tests)
@@ -90,7 +98,7 @@ const results = await pipeline(tasks,
   },
   async (prev, t) => {
     if (prev.ended || t.kind === 'characterize') return prev
-    const built = await build(t, prev.red_sha)
+    const built = await (light(t) ? solo(t) : build(t, prev.red_sha))
     return halted(t, built) ?? { ...prev, built }
   },
   async (prev, t) => {
