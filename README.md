@@ -18,6 +18,8 @@ Say "run the next wave" or use the `symphony` skill to be walked through it.
 claude --plugin-dir /path/to/agent-symphony
 ```
 
+This loads it for one session. While it's loaded, the guard applies to every subagent in that session, including ones outside a wave.
+
 It needs Python 3.9 or later, git, and the [GitHub CLI](https://cli.github.com). The project needs `.claude/worktrees/` in its `.gitignore`.
 
 ## What it enforces
@@ -41,8 +43,18 @@ It needs Python 3.9 or later, git, and the [GitHub CLI](https://cli.github.com).
 - The commands in a manifest run on your machine. Read them before you approve a wave.
 - `check` can show that a test failed first. A person still has to judge whether it tests the right thing.
 
+## Status
+
+Version 0.1.0. Each workflow has run live once or twice: two build runs and a retro on a scratch repository, and a plan and a spike on a real one. No wave has gone through GitHub pull requests end to end yet.
+
 ## Test
 
 ```
 ./scripts/gate.sh
 ```
+
+The tests also need Node 22 or later.
+
+## License
+
+[MIT](LICENSE)
