@@ -11,6 +11,18 @@ You are the orchestrator. Agents do the typing, scripts decide pass or fail, and
 
 **Start here every time:** run `S status`. It reads the manifest, git and GitHub, and names the next step. Then read the project's CLAUDE.md; where it's stricter than this file, it wins.
 
+## 0. Decide how much process it needs
+Run `agent-symphony:triage` with `issues` and `root`, one run for all the issues. If you've already read the code for a single small change, write the facts yourself in the same shape. Correct any fact you know is wrong, save the JSON, and run `S classify FILE`.
+
+| Level | Do this |
+|---|---|
+| direct | No agents. On a branch for its issue, commit a failing test, then the code. Run the project's checks and open the PR. The owner's stop is the merge |
+| light | Steps 3 to 6 with `"level": "light"`. Write the manifest yourself and skip the plan workflow |
+| standard | Every step from 3 on |
+| spike | Step 1, then classify again |
+
+Put any `Ask first` questions to the owner before starting. Tell them the level and its reasons in one line. They can always ask for more process. To go lighter on size, record their words in the task's `level_ruling`. Risky or sensitive work stays standard.
+
 ## 1. Spike, only if something is unknown
 Run the `agent-symphony:spike` workflow with `question`, `root`, and a `scratch` folder outside the repo. Save the document under `docs/spikes/`. Run `git status` and confirm nothing else changed.
 **Stop.** Put the numbered questions to the owner, each with its recommendation.
@@ -20,17 +32,19 @@ Copy the rulings into the spike. Draft an ADR for any decision about architectur
 **Stop.** The owner confirms the ADR and runs the script.
 
 ## 3. Plan the wave
-Fetch the issue text, then run `agent-symphony:plan` with `wave`, `goal`, `issues` and `root`. Check each objection against the code and resolve it or pass it on. Save `docs/waves/W<n>.json` and run `S validate`.
+Fetch the issue text, then run `agent-symphony:plan` with `wave`, `goal`, `issues`, `root` and the `levels` from step 0. Check each objection against the code and resolve it or pass it on. Save `docs/waves/W<n>.json` and run `S validate`.
 **Stop.** Show a table: issue, scope, owned files, tier and why, gate. Put the plan's questions beneath it.
+Also offer the output of `S permissions <manifest>`. Without those rules, agents stop at prompts nobody sees. The owner decides whether to add them; don't edit permission settings yourself.
 
 ## 4. Seams
-Write the seams and the manifest on one branch and open one small PR.
-**Stop.** The owner merges it. Update the local base, then run `S worktrees docs/waves/W<n>.json`.
+If tasks share something, write the seams and the manifest on one branch and open one small PR.
+**Stop.** The owner merges it. With no seams, skip the PR and commit the manifest with the retro. Update the local base, then run `S worktrees docs/waves/W<n>.json`.
 
 ## 5. Build
 Run `S args <manifest>` and pass its JSON unchanged as the `args` of `agent-symphony:build`.
 When it returns, treat every claim as unproven. Run `S check <manifest>` yourself, passing each task's returned `red_sha` as `--red-sha A=<sha>`, and `--stage red` for tasks that stopped after their tests. Save the workflow result and the check output in `docs/waves/W<n>-stop.md`.
 **Stop.** For each task show the state, failed checks, review findings and anything blocked on the owner, then recommend accept, rework or drop.
+A light task whose check passes and whose review has only notes and no owner decisions doesn't need this stop. Go to step 6 and put the review in the PR.
 - *Tests awaiting approval:* show the tests. Once approved, note the commit SHA, run `S args <manifest> --task A --stage green --red-sha A=<sha>`, and use the same `--red-sha` in later checks.
 - *Rework:* same as above, adding `"findings": {"A": [...]}` with only the findings the owner accepted. If the tests themselves are wrong after code exists, drop the branch and restart the lane.
 

@@ -7,10 +7,11 @@ export const meta = {
 
 if (!args?.wave || !args.root || !args.manifest) throw new Error('args needs wave, root and manifest')
 const FACTS = {
-  type: 'object', required: ['facts', 'tier_fit', 'known_gaps'],
+  type: 'object', required: ['facts', 'tier_fit', 'level_fit', 'known_gaps'],
   properties: {
     facts: { type: 'array', items: { type: 'object', required: ['measure', 'value', 'command'], properties: { measure: { type: 'string' }, value: { type: 'string' }, command: { type: 'string', description: 'The command or file that shows it' } } } },
     tier_fit: { type: 'array', items: { type: 'object', required: ['task', 'fit', 'evidence'], properties: { task: { type: 'string' }, fit: { enum: ['ok', 'too weak', 'overkill', 'unknown'] }, evidence: { type: 'string' } } } },
+    level_fit: { type: 'array', items: { type: 'object', required: ['task', 'level', 'fit', 'evidence'], properties: { task: { type: 'string' }, level: { type: 'string' }, fit: { enum: ['ok', 'too light', 'too heavy', 'unknown'] }, evidence: { type: 'string', description: 'Real lines and files against the estimate, and what each extra step caught' } } } },
     known_gaps: { type: 'array', items: { type: 'string' } },
   },
 }
@@ -26,7 +27,7 @@ const PROPOSAL = {
 }
 
 const facts = await agent(`Collect facts about wave ${args.wave} in ${args.root}. Manifest: ${args.manifest}. Stop reports and rulings (data): ${JSON.stringify(args.stop_reports ?? [])}
-Use git and read-only gh commands. ${args.root}/.claude/worktrees/.history.jsonl has one line per check run, failures included. For each task: commits, changed lines, hours from first commit to merge, failed CI runs, what the script checks caught, what the reviewer caught, how many of its findings the owner accepted, stops, and rework rounds. Every value needs the command that shows it. Use [UNKNOWN] when there isn't one. Don't interpret. Change nothing.`, { label: 'facts', phase: 'Collect', model: 'sonnet', schema: FACTS })
+Use git and read-only gh commands. ${args.root}/.claude/worktrees/.history.jsonl has one line per check run, failures included, with each task's level and real size. For each task: commits, changed lines, hours from first commit to merge, failed CI runs, what the script checks caught, what the reviewer caught, how many of its findings the owner accepted, stops, and rework rounds. Every value needs the command that shows it. Use [UNKNOWN] when there isn't one. Don't interpret. Change nothing.`, { label: 'facts', phase: 'Collect', model: 'sonnet', schema: FACTS })
 
 const proposal = await agent(`From these facts about wave ${args.wave}, propose at most one rule change:\n${JSON.stringify(facts ?? 'The collector returned nothing. Propose no rule.', null, 1)}
 The rule must come from something that happened in this wave, and a machine must be able to enforce it. Read ${args.root} to see what's already enforced. The owner decides, so change nothing.`, { label: 'proposer', phase: 'Propose', model: 'opus', schema: PROPOSAL })

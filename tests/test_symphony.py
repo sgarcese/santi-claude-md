@@ -100,6 +100,10 @@ class Check(Repo):
         sha = self.git("rev-parse", "HEAD~1", cwd=self.wt)
         code, failed, out = self.check("--red-sha", f"A={sha}"); self.assertEqual((code, failed), (0, set()), out)
 
+    def test_check_takes_only_the_active_manifest(self):
+        self.good(); self.write("other.json", json.dumps({**self.manifest, "gate": "true"}))
+        r = self.run_cli("check", "other.json"); self.assertEqual(r.returncode, 1); self.assertIn("active", r.stderr)
+
     def test_unknown_task_in_red_sha(self):
         self.good()
         self.assertNotEqual(self.run_cli("check", "docs/waves/W1.json", "--red-sha", "Z=abc").returncode, 0)
@@ -118,13 +122,31 @@ class Check(Repo):
         self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST}); self.check()
         self.commit("feat: d (#1)", {"src/double.py": CODE}); self.check()
         rows = [json.loads(l) for l in (self.repo / ".claude/worktrees/.history.jsonl").read_text().splitlines()]
-        self.assertEqual([r["passed"] for r in rows], [False, True]); self.assertIn("green", rows[0]["failed"])
+        self.assertEqual([r["passed"] for r in rows], [False, True]); self.assertIn("green", rows[0]["failed"]); self.assertEqual((rows[1]["level"], rows[1]["code_lines"]), ("standard", 2))
 
     def test_mutations_do_not_count_if_the_suite_breaks_meanwhile(self):
         self.characterize("self.assertTrue(allowed(2)); self.assertFalse(allowed(3))")
         flag = self.repo / "used"  # passes once, then fails whatever the code does, like a database that went away
         t = self.manifest["tasks"][0]; t["test_cmd"] = f"test ! -e {flag} && touch {flag} && {t['test_cmd']}"
         self.assertIn("mutations", self.check()[1])
+
+    def warned(self, name): return self.check()[2]["checks"].get(name, {}).get("status") == "warn"
+
+    def test_far_more_test_than_code_is_flagged(self):
+        self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST + "".join(f"    # case {n}\n" for n in range(150))})
+        self.commit("feat: d (#1)", {"src/double.py": CODE}); self.assertTrue(self.warned("test_size"))
+
+    def test_tests_that_read_docs_are_flagged(self):
+        self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST + "    def test_doc(self): open('README.md')\n"})
+        self.commit("feat: d (#1)", {"src/double.py": CODE}); self.assertTrue(self.warned("prose_tests"))
+
+    def test_ordinary_tests_are_not_flagged(self):
+        self.good(); self.assertFalse(self.warned("test_size") or self.warned("prose_tests"))
+
+    def test_light_task_that_outgrew_its_level(self):
+        self.manifest["tasks"][0]["level"] = "light"; self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST})
+        self.commit("feat: d (#1)", {"src/double.py": CODE + "".join(f"X{n} = {n}\n" for n in range(160))})
+        self.assertIn("level", self.check()[1])
 
     def test_uncommitted_work(self):
         self.good(); self.write("src/double.py", "oops", self.wt)

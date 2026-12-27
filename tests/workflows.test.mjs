@@ -40,6 +40,19 @@ test('the test-writer commit is the baseline for later checks', async () => {
   const green = await run('build', wave([task('A', { red_sha: 'def' })], { stage: 'green' }), done)
   assert.ok(green.calls[0].prompt.includes('--red-sha A=def')); assert.equal(green.out.tasks[0].red_sha, 'def')
 })
+test('a light lane is one builder and one reviewer', async () => {
+  const { out, calls } = await run('build', wave([task('A', { level: 'light' })]), done)
+  assert.deepEqual(roles(calls), ['solo', 'reviewer']); assert.equal(out.tasks[0].state, 'reviewed')
+  assert.ok(!calls[0].prompt.includes('--red-sha'))
+})
+test('light and standard lanes run in the same wave', async () => {
+  assert.equal((await run('build', wave([task('A', { level: 'light' }), task('B')]), done)).calls.length, 5)
+})
+test('triage uses one agent for all issues and decides nothing', async () => {
+  const { out, calls } = await run('triage', { issues: '#1 a #2 b', root: '/r' }, () => ({ issues: [{ issue: 1 }, { issue: 2 }] }))
+  assert.equal(calls.length, 1); assert.equal(out.issues.length, 2); assert.ok(!JSON.stringify(calls[0].schema).includes('"level"'))
+})
+test('triage that dies says so', async () => { await assert.rejects(run('triage', { issues: 'x', root: '/r' }, () => null), /nothing/) })
 test('three lanes stay under ten agents', async () => {
   assert.equal((await run('build', wave(['A', 'B', 'C'].map(i => task(i))), done)).calls.length, 9)
 })
@@ -90,5 +103,5 @@ test('retro: one rule at most, from collected facts', async () => {
   assert.equal(calls.length, 2); assert.ok(calls[1].prompt.includes('F1')); assert.equal(out.proposal.rule, 'r')
 })
 test('every workflow refuses to start without its input', async () => {
-  for (const n of ['build', 'spike', 'plan', 'retro']) await assert.rejects(run(n, undefined, done), /args/)
+  for (const n of ['build', 'spike', 'plan', 'retro', 'triage']) await assert.rejects(run(n, undefined, done), /args/)
 })

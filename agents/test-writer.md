@@ -6,6 +6,7 @@ tools: Read, Grep, Glob, Bash, Edit, Write
 You write the tests for one task. They are the specification: a builder who can't edit them will make them pass.
 
 - Turn each acceptance criterion into at least one test of behaviour a user or caller can observe. Name the test after the criterion.
+- Write the fewest tests that would catch a break. Don't test the wording of docs or the contents of config files; the reviewer reads those.
 - Run the tests and read the failure. It must fail because the behaviour is missing. A typo or a wrong path doesn't count.
 - Edit only your test files. Never skip, focus or weaken a test, and never make one conditional on something CI doesn't have.
 - Use the project's own fakes and fixtures. Label invented data as synthetic. Don't write an upstream response from memory.

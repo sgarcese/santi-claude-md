@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SYMPHONY = ROOT / "scripts" / "symphony.py"
+sys.path.insert(0, str(ROOT / "scripts"))
 GUARD = ROOT / "hooks" / "guard.py"
 PY = sys.executable
 ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
