@@ -151,7 +151,7 @@ class Ci(Repo):
     def ci(self, checks, head=None):
         self.good(); bin_ = self.repo.parent / "bin"; bin_.mkdir(exist_ok=True)
         head = head or self.git("rev-parse", "feat/1-double")
-        (bin_ / "gh").write_text(f"#!/bin/sh\ncase \"$2\" in checks) echo '{json.dumps(checks)}';; list) echo "[]";; view) echo '{json.dumps({'headRefOid': head})}';; esac\n")
+        (bin_ / "gh").write_text(f"#!/bin/sh\ncase \"$2\" in checks) echo '{json.dumps(checks)}';; list) echo '[]';; view) echo '{json.dumps({'headRefOid': head})}';; esac\n")
         (bin_ / "gh").chmod(0o755)
         return self.run_cli("ci", "docs/waves/W1.json", "--task", "A", "--pr", "7", env={"PATH": f"{bin_}:{ENV['PATH']}"}).returncode
 
@@ -163,7 +163,7 @@ class Ci(Repo):
         b = task(id="B", issue=2, branch="feat/2-b", owned=["src/b.py"], tests=["tests/test_b.py"])
         self.manifest["tasks"].append(b); passing = [{"name": "ci", "bucket": "pass"}]
         self.assertEqual(self.ci(passing), 0)
-        self.commit("test: b (#2)", {"tests/test_b.py": "import unittest\n"}, self.repo / ".claude/worktrees/2-b")
+        self.commit("test: b (#2)", {"tests/test_b.py": "import unittest\nclass T(unittest.TestCase):\n    def test_b(self): self.assertTrue(True)\n"}, self.repo / ".claude/worktrees/2-b")
         self.git("merge", "-q", "--no-ff", "-m", "b", "feat/2-b")
         env = {"PATH": f"{self.repo.parent / 'bin'}:{ENV['PATH']}"}
         again = lambda: self.run_cli("ci", "docs/waves/W1.json", "--task", "A", "--pr", "7", env=env)

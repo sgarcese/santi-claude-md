@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""PreToolUse guard for subagents. The main session is never touched.
+
+It stops ordinary mistakes early, with a reason the agent can act on. Shell can always hide a command
+from a parser, so `symphony.py check` compares the real diff afterwards and has the last word.
+"""
+import json, os, re, shlex, sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from globs import matches  # noqa: E402
+
+PREFIX = "agent-symphony:"
+LANE = {"test-writer", "builder", "reviewer"}
+GIT_NO = {"push": "the main session pushes", "merge": "the main session integrates", "rebase": "history here is evidence",
+          "reset": "history here is evidence", "clean": "it can delete other work", "worktree": "the main session manages worktrees", "remote": "the main session manages remotes"}
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "exec", "command", "nohup", "sudo", "xargs", "env"}
+SECRET = re.compile(r"(^|/)\.env(\.(?!example\b)[\w.-]+)?$|\.tfstate(\.\w+)?$|\.tfvars$")
+FALLBACK = re.compile(r"\bgit\b[^\n;&|]*\b(push|merge|reset|rebase)\b|\bgit\b[^\n;&|]*\badd\s+(-A|--all|\.)(\s|$)|\bgh\s+\w+|\bterraform\s+(apply|destroy)\b|\bdeploy\S*\.sh\b", re.M)
+
+def git_reason(args):
+    i = 0
+    while i < len(args) and args[i].startswith("-"): i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    if i >= len(args): return None
+    verb, rest = args[i], args[i + 1:]
+    if verb in GIT_NO: return f"no `git {verb}`: {GIT_NO[verb]}"
+    if verb == "add" and any(r in ("-A", "--all", "-u", "--update", ".", "./", "*", ":/") for r in rest): return "stage your own files by path, never everything"
+    if verb == "commit":
+        for r in rest:
+            if r in ("--all", "--amend", "--no-verify") or re.fullmatch(r"-[a-zA-Z]*[an][a-zA-Z]*", r): return f"no `git commit {r}`: stage by path, keep earlier commits, run the hooks"
+    return None
+
+def command_reason(cmd, lane, depth=0):
+    if depth > 4: return "nested too deeply to check"
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n<>")
+        lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+        tokens = list(lex)
+    except ValueError:
+        return "this can't be checked; run the risky part as a plain command of its own" if FALLBACK.search(cmd) else None
+    segments, now = [], []
+    for tok in tokens:
+        if tok and set(tok) <= set(";&|()\n<>"):
+            segments.append(now); now = []
+        else: now.append(tok)
+    for seg in segments + [now]:
+        for tok in seg:
+            if SECRET.search(tok): return f"{tok} can hold secrets"
+            if "$(" in tok or "`" in tok:
+                for inner in re.findall(r"\$\((.*)\)|`([^`]*)`", tok, re.S):
+                    if why := command_reason(inner[0] or inner[1], lane, depth + 1): return why
+        while seg and (seg[0] in KEYWORDS or seg[0] == "$" or re.match(r"\w+=", seg[0])): seg = seg[1:]
+        if not seg: continue
+        name, args = os.path.basename(seg[0]), seg[1:]
+        why = None
+        if name in ("bash", "sh", "zsh", "eval"):
+            inner = " ".join(args) if name == "eval" else next((args[i + 1] for i, x in enumerate(args[:-1]) if re.fullmatch(r"-\w*c", x)), "")
+            why = command_reason(inner, lane, depth + 1) if inner else None
+            if not why and args and re.search(r"deploy[^/]*\.sh$", args[0]): why = "agents don't deploy"
+        elif name == "git": why = git_reason(args)
+        elif name == "gh":
+            if lane: why = "agents in a lane don't use `gh`; the issue is in your prompt"
+            elif not (len(args) > 1 and args[0] in ("issue", "pr", "run", "repo", "release") and args[1] in ("view", "list", "checks", "diff", "status")): why = "read-only `gh` commands only"
+        elif re.search(r"deploy[^/]*\.sh$", name) or (name in ("terraform", "tofu", "cdk") and {"apply", "destroy", "deploy"} & set(args)): why = "agents don't deploy"
+        if why: return why
+    return None
+
+def edit_reason(raw, cwd, role):
+    path = Path(os.path.realpath(os.path.join(cwd, raw)))
+    parts = path.parts
+    at = next((i for i in range(len(parts) - 1) if parts[i:i + 2] == (".claude", "worktrees")), None)
+    if role == "reviewer": return "reviewers don't edit; report the finding"
+    if at is None or len(parts) < at + 4: return "edit only inside your own worktree"
+    active = json.loads(Path(*parts[:at + 2], ".active.json").read_text())
+    task = active["lanes"].get(str(Path(*parts[:at + 3])))
+    if not task: return "this worktree isn't part of the active wave"
+    rel = str(Path(*parts[at + 3:]))
+    if matches(rel, active["seams"]): return f"{rel} is a seam. If it's wrong, stop and report the smallest change it needs"
+    if role == "test-writer":
+        return None if matches(rel, task["tests"]) else f"{rel} isn't one of your test files ({', '.join(task['tests'])})"
+    if matches(rel, task["tests"]): return f"{rel} is a test. If it's wrong, stop and explain; don't change it"
+    return None if matches(rel, task["owned"] + task.get("co_touched", [])) else f"{rel} isn't in this task's owned files. Stop and name the file and why you need it"
+
+def reason(d, role):
+    lane, tool, inp = role in LANE, d.get("tool_name"), d.get("tool_input") or {}
+    if tool == "Bash": return command_reason(inp["command"], lane)
+    path = inp.get("file_path") or inp.get("notebook_path")
+    if tool == "Read": return f"{path} can hold secrets" if path and SECRET.search(path) else None
+    return edit_reason(path, d.get("cwd") or ".", role) if lane else None
+
+def main():
+    d = json.load(sys.stdin)
+    if not d.get("agent_id"): return
+    kind = d.get("agent_type") or ""
+    role = kind[len(PREFIX):] if kind.startswith(PREFIX) else kind
+    try: why = reason(d, role)
+    except Exception as e: why = f"the guard could not check this ({type(e).__name__}: {e})" if role in LANE else None
+    if why:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": f"agent-symphony: {why}"}}))
+
+if __name__ == "__main__":
+    main()
