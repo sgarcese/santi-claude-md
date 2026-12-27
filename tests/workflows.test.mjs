@@ -34,6 +34,12 @@ test('git runs with -C, because cd followed by git is refused', async () => {
     assert.ok(c.prompt.includes('git -C /w/A')); assert.ok(!/cd \S+ && git/.test(c.prompt))
   }
 })
+test('the test-writer commit is the baseline for later checks', async () => {
+  const { out, calls } = await run('build', wave([task('A')]), done)
+  assert.equal(out.tasks[0].red_sha, 'abc'); assert.ok(calls[1].prompt.includes('--red-sha A=abc'))
+  const green = await run('build', wave([task('A', { red_sha: 'def' })], { stage: 'green' }), done)
+  assert.ok(green.calls[0].prompt.includes('--red-sha A=def')); assert.equal(green.out.tasks[0].red_sha, 'def')
+})
 test('three lanes stay under ten agents', async () => {
   assert.equal((await run('build', wave(['A', 'B', 'C'].map(i => task(i))), done)).calls.length, 9)
 })
