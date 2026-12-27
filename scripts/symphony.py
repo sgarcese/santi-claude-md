@@ -103,7 +103,7 @@ def level_problems(t, name):
     level = t.get("level", "standard")
     if level not in ("light", "standard"): return [f"{name}: level is light or standard. Direct work needs no wave, and a spike comes before one"]
     if level == "standard": return []
-    facts = {"files": t.get("owned") or t.get("tests", []), "code_lines": t.get("estimated_lines", 0), "risk": t.get("risk", []), "open_questions": [], "changes": t.get("changes", []), "gate": t.get("gate")}
+    facts = {"files": (t.get("owned") or t.get("tests", [])) + t.get("co_touched", []), "code_lines": t.get("estimated_lines", 0), "risk": t.get("risk", []), "unknowns": [], "owner_questions": [], "changes": t.get("changes", []), "gate": t.get("gate")}
     return [f"{name}: needs level standard: {why}" for need, why, hard in levels.reasons(facts) if need == "standard" and (hard or not t.get("level_ruling"))]
 
 # ---- check
@@ -142,8 +142,10 @@ def check_task(m, t, root, stage, red_sha=None):
         if plus != "-" and not LOCKFILE.search(path): sizes["test_lines" if matches(path, t["tests"]) else "code_lines"] += int(plus) + int(minus)
     code_lines, test_lines = sizes["code_lines"], sizes["test_lines"]
     record("size", code_lines + test_lines <= MAX_LINES, f"{code_lines + test_lines} changed lines", warn=True)
-    if t.get("level") == "light" and not t.get("level_ruling"):
-        record("level", code_lines <= levels.LIGHT_LINES, f"{code_lines} lines of code outgrew the light level ({levels.LIGHT_LINES}); the owner rules on it as standard work")
+    if t.get("level") == "light":
+        touchy = [p for p in changed if levels.sensitive(p)]
+        grown = code_lines > levels.LIGHT_LINES and not t.get("level_ruling")
+        record("level", not touchy and not grown, f"too light for sensitive files: {', '.join(touchy)}" if touchy else f"{code_lines} lines of code, over the light limit of {levels.LIGHT_LINES}")
     if stage != "red" and not characterize:
         record("test_size", test_lines <= max(100, 5 * code_lines), f"{test_lines} lines of tests for {code_lines} of code; are they all needed?", warn=True)
     prose = [l for l in git(wt, "diff", "-U0", f"{base}..HEAD", "--", *[p for p in changed if matches(p, t["tests"])]).splitlines() if re.match(r"\+.*\.(md|mdx|rst)\b", l)] if any(matches(p, t["tests"]) for p in changed) else []
@@ -172,7 +174,7 @@ def check_task(m, t, root, stage, red_sha=None):
         for sha, subject in log:
             if not subject.startswith("test"): break
             red = sha
-        if stage != "red" and not red_sha: record("red_source", False, "taken from the branch's own commit subjects; pass --red-sha", warn=True)
+        if stage != "red" and not red_sha and t.get("level") != "light": record("red_source", False, "taken from the branch's own commit subjects; pass --red-sha", warn=True)
         if not red: record("red", False, "no 'test:' commit")
         elif stage != "red" and t.get("approve_tests") and not red_sha: record("red", False, "the owner approves these tests, so name the approved commit with --red-sha")
         elif red_sha and not (red == red_sha or git(wt, "rev-parse", red) == git(wt, "rev-parse", "--verify", "-q", red_sha, check=False)): record("red", False, f"the approved test commit {red_sha[:10]} was rewritten")
@@ -227,7 +229,7 @@ def cmd_worktrees(m, root, a):
                 if code: raise Problem(f"setup failed in {wt}:\n{tail(out)}")
         print(f"{t['id']}  {t['branch']}  {wt}")
     lanes = {str(lane(root, t)): t for t in m["tasks"]}
-    (root / WORKTREES / ".active.json").write_text(json.dumps({"manifest": str(a.manifest), "seams": m.get("seams", []), "lanes": lanes}, indent=1))
+    (root / WORKTREES / ".active.json").write_text(json.dumps({"manifest": str(Path(a.manifest).resolve()), "seams": m.get("seams", []), "lanes": lanes}, indent=1))
     return 0
 
 def ledger(root):
@@ -241,6 +243,9 @@ def red_shas(m, a):
 
 def cmd_check(m, root, a):
     shas = red_shas(m, a)
+    active = root / WORKTREES / ".active.json"  # check runs the manifest's commands, so only the approved one will do
+    if active.exists() and json.loads(active.read_text())["manifest"] != str(Path(a.manifest).resolve()):
+        raise Problem("this isn't the active wave's manifest. Run `worktrees` on it first if the owner approved it")
     result = {}
     for t in pick(m, a.task):
         checks, head, sizes = check_task(m, t, root, a.stage, shas.get(t["id"]))
@@ -338,15 +343,16 @@ NEXT = {"no worktree": "run `symphony.py worktrees`", "not started": "run the bu
 def cmd_classify(_, root, a):
     issues = json.loads(Path(a.manifest).read_text())["issues"]
     for f in issues:
-        missing = [k for k in ("issue", "title", "files", "code_lines", "risk", "open_questions", "changes", "gate") if k not in f]
+        missing = [k for k in ("issue", "title", "files", "code_lines", "risk", "unknowns", "owner_questions", "changes", "gate") if k not in f]
         if missing: raise Problem(f"issue {f.get('issue', '?')} is missing {', '.join(missing)}")
         level, why = levels.classify(f)
         print(f"#{f['issue']} {f['title']}: {level}. {'; '.join(why)}" + (f". After #{', #'.join(map(str, f['depends_on']))}" if f.get("depends_on") else ""))
+        for q in f["owner_questions"]: print(f"    Ask first: {q}")
     return 0
 
 def cmd_permissions(m, root, a):
     """Narrow rules for the commands this wave runs. The owner reads them and decides whether to add them."""
-    rules = [f"Bash(python3 {Path(__file__).resolve()} check *)"]
+    rules = [f"Bash(python3 {Path(__file__).resolve()} check {Path(a.manifest).resolve()} *)"]
     for t in m["tasks"]:
         rules += [f"Bash(git -C {lane(root, t)} {verb} *)" for verb in ("status", "log", "diff", "show", "add", "commit")]
     for command in [t["test_cmd"] for t in m["tasks"]] + [m["gate"]]:

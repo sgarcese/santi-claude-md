@@ -3,7 +3,9 @@
   direct    main session does it: failing test, code, PR. No agents.
   light     one builder who writes the tests first, then a fresh reviewer.
   standard  separate test-writer, builder and reviewer, with a ruling before the PR.
-  spike     something is still unknown. Settle it, then classify again.
+  spike     someone has to research something first. Then classify again.
+
+A question the owner can answer straight away doesn't raise the level. It's printed, and asked before work starts.
 
 The size limits are first guesses. The check history records real sizes, so a retro can correct them.
 """
@@ -25,11 +27,11 @@ def sensitive(path):
 def reasons(facts):
     """Every (level, reason, hard) that applies. The owner can overrule a size reason, never a hard one."""
     files, lines = facts.get("files"), facts.get("code_lines")
-    for key in ("files", "risk", "open_questions", "changes"):
+    for key in ("files", "risk", "unknowns", "owner_questions", "changes"):
         if not isinstance(facts.get(key), list): raise ValueError(f"{key} must be a list")
     if lines is not None and (isinstance(lines, bool) or not isinstance(lines, int)): raise ValueError("code_lines must be a whole number, or null if unknown")
     out = []
-    if facts["open_questions"]: out.append(("spike", "still open: " + "; ".join(facts["open_questions"]), True))
+    if facts["unknowns"]: out.append(("spike", "needs research: " + "; ".join(facts["unknowns"]), True))
     if facts["risk"]: out.append(("standard", "touches " + ", ".join(facts["risk"]), True))
     if touchy := [f for f in files if sensitive(f)]: out.append(("standard", "sensitive files: " + ", ".join(touchy), True))
     if facts["changes"]: out.append(("standard", "changes " + ", ".join(facts["changes"]), False))

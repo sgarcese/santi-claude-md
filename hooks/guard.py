@@ -24,7 +24,16 @@ SECRET = re.compile(r"(^|[/:=@{,*])\.env(?!\.example\b)(?=$|[.*?\[{},:])|\.(tfst
 FALLBACK = re.compile(r"\bgit\b[^\n;&|]*\b(push|merge|rebase|reset|clean|worktree|remote|send-pack|update-ref|filter-branch)\b|\bgit\b[^\n;&|]*\s(--amend|--no-verify)\b|\bgit\b[^\n;&|]*\badd\s+(-A|--all|\.)(\s|$)|\bgh\s+\w+|\b(terraform|tofu|cdk)\b[^\n;&|]*\b(apply|destroy|deploy)\b|\.env(?!\.example\b)(?![\w-])|\.tf(state|vars)\b|\bdeploy\S*\.sh\b", re.M)
 
 # A commit message in a quoted heredoc is plain text, so apostrophes in it needn't parse as shell
-MESSAGE = re.compile(r"""((?:^|[;&|\n])\s*git\s[^;&|\n]*\bcommit\b[^;&|\n`$()]*(?:"\$\(cat|(?:-F|--file)[ =]?-)\s*<<-?\s*(['"])(\w+)\2)[ \t]*\n.*?\n[ \t]*\3(?=\s|\)|$)""", re.S)
+MESSAGE = re.compile(r"""((?:^|[;&|\n])\s*git\s[^;&|\n]*\bcommit\b[^;&|\n`$()]*?)((?:"\$\(cat|(?:-F|--file)[ =]?-)\s*<<-?\s*(['"])(\w+)\3)[ \t]*\n(?:.*?\n)??[ \t]*\4(?=\s|\)|$)""", re.S)
+
+def without_message(cmd):
+    """Drops the first such message, but only where the shell would really start a heredoc: outside quotes and other heredocs."""
+    m = MESSAGE.search(cmd)
+    before = cmd[:m.end(1)] if m else ""
+    if not m or re.search(r"<<|\\|\$'|#", before): return cmd
+    try: shlex.split(before)
+    except ValueError: return cmd
+    return cmd[:m.end(2)] + "\n" + m[4] + cmd[m.end():]
 
 def git_reason(args):
     i = 0
@@ -36,6 +45,7 @@ def git_reason(args):
     if verb == "worktree" and rest[:1] == ["list"]: return None
     if verb == "remote" and (rest in ([], ["-v"], ["--verbose"]) or rest[:1] == ["get-url"]): return None
     if verb in GIT_NO: return f"no `git {verb}`: {GIT_NO[verb]}"
+    if any(re.match(r"--(ou|ext-d|no-ind)", r) for r in rest): return "read history with plain git output; don't write files or run helpers through it"
     if verb == "add" and any(r in ("-A", "--all", "-u", "--update", ".", "./", "*", ":/") for r in rest): return "stage your own files by path, never everything"
     if verb == "commit":
         for r in rest:
@@ -44,7 +54,7 @@ def git_reason(args):
 
 def command_reason(cmd, lane, depth=0):
     if depth > 4: return "nested too deeply to check"
-    cmd = MESSAGE.sub(r"\1\n\3", cmd)
+    cmd = without_message(cmd)
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n<>")
         lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
