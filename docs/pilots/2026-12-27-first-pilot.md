@@ -26,6 +26,7 @@ Two scratch builds, then real work on a fork of a small web app. Minutes and tok
 - Two light builds of small formatters wrote 28 lines of tests for 4 of code, and 19 for 2. Both finished with only the permissions the new command listed. In the second, a prompt stopped the reviewer from running one extra experiment.
 - That reviewer also noticed that the criteria didn't say how to round exact ties. A light task with a decision like that still stops for the owner.
 - Triage's first run sent five of eight issues to a spike, one of them a date-format change. Triage now separates research from questions the owner can answer in a minute. The second run sent two to a spike: choosing a replacement model, and an accessibility scan whose violations nobody has counted.
+- In a third light build, the builder's tests and the check passed, but the reviewer found a bug: a function that shortens labels returned too long a result when the limit was 0. The separate reviewer is worth keeping on small work.
 
 ## Still unknown
 - Whether triage gives the same answer twice. It ran twice on these issues, with different instructions each time.

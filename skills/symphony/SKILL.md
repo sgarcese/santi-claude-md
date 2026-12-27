@@ -38,7 +38,7 @@ Also offer the output of `S permissions <manifest>`. Without those rules, agents
 
 ## 4. Seams
 If tasks share something, write the seams and the manifest on one branch and open one small PR.
-**Stop.** The owner merges it. With no seams, skip the PR and commit the manifest with the retro. Update the local base, then run `S worktrees docs/waves/W<n>.json`.
+**Stop.** The owner merges it. With no seams, skip the PR and commit the manifest with the retro. Update the local base, then run `S worktrees docs/waves/W<n>.json`. That records the approved manifest. If the owner approves a later edit to it, run this again, or `check` will refuse to run.
 
 ## 5. Build
 Run `S args <manifest>` and pass its JSON unchanged as the `args` of `agent-symphony:build`.

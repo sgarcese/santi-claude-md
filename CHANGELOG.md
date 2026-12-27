@@ -16,11 +16,11 @@ Prompted by the [first pilot](docs/pilots/2026-12-27-first-pilot.md), where a sm
 ### Changed
 - Test-writers and planners leave the wording of docs and config to the reviewer.
 - Reviewers look for docs outside the task that the change makes wrong.
-- `check` runs only the active wave's manifest, because it runs the commands in it.
+- `check` runs only the active wave's manifest, exactly as it was when `worktrees` ran, because it runs the commands in it. After an approved edit, run `worktrees` again.
 
 ### Fixed
 - The guard refused commit messages with an apostrophe in them.
-- The guard now blocks git options that write files or run helper programs.
+- The guard now blocks git options that write files or run helper programs, `git diff` on files outside the worktree, and agents running any `symphony.py` command except `check`.
 
 ### Upgrading
 Old manifests still work, and a task without a `level` is standard. Run `symphony.py worktrees MANIFEST` again on a wave that was already under way.
