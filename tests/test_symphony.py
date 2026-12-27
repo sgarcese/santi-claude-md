@@ -179,6 +179,7 @@ class Status(Repo):
     def test_each_step(self):
         self.assertIn("worktrees", self.next())
         self.start(); self.assertIn("build", self.next())
+        self.write("tests/test_double.py", TEST, self.wt); self.assertIn("uncommitted", self.next())
         self.commit("test: d (#1)", {"tests/test_double.py": TEST}); self.assertIn("green", self.next())
         self.commit("feat: d (#1)", {"src/double.py": CODE}); self.assertIn("check", self.next())
         self.check(); self.assertIn("rule", self.next())

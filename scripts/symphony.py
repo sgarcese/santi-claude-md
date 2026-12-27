@@ -275,6 +275,7 @@ def task_state(m, t, root, offline):
     wt = lane(root, t)
     if not wt.exists(): return "no worktree"
     subjects = git(wt, "log", "--format=%s", f"{m['base']}..HEAD").splitlines()
+    if git(wt, "status", "--porcelain"): return "uncommitted work"
     if not subjects: return "not started"
     head, seen = git(wt, "rev-parse", "HEAD"), ledger(root)[1]
     if t["kind"] == "feature" and all(s.startswith("test") for s in subjects): return "red"
@@ -283,6 +284,7 @@ def task_state(m, t, root, offline):
     return "checked" if r["passed"] else "failed"
 
 NEXT = {"no worktree": "run `symphony.py worktrees`", "not started": "run the build workflow, stage red or all",
+        "uncommitted work": "an agent stopped partway. Read its report and the diff, then commit, rework or drop",
         "red": "approve the tests if the task asks for it, then run the build workflow, stage green",
         "unchecked": "run `symphony.py check`", "failed": "read the failed checks, then rule: rework or drop",
         "checked": "owner to rule: accept, rework or drop. Then open the PR", "merged": "merged"}

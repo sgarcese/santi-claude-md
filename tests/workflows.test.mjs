@@ -29,6 +29,11 @@ test('a lane runs test-writer, builder, reviewer', async () => {
   assert.deepEqual(calls.map(c => c.model), ['opus', 'sonnet', 'opus'])
   assert.equal(out.tasks[0].state, 'reviewed')
 })
+test('git runs with -C, because cd followed by git is refused', async () => {
+  for (const c of (await run('build', wave([task('A')]), done)).calls) {
+    assert.ok(c.prompt.includes('git -C /w/A')); assert.ok(!/cd \S+ && git/.test(c.prompt))
+  }
+})
 test('three lanes stay under ten agents', async () => {
   assert.equal((await run('build', wave(['A', 'B', 'C'].map(i => task(i))), done)).calls.length, 9)
 })

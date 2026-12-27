@@ -46,7 +46,7 @@ const REVIEW = {
 }
 
 const brief = t => `Task ${t.id}, issue #${t.issue}: ${t.title}
-Worktree: ${t.worktree} (branch ${t.branch}). You start in a different folder, so use this absolute path for every edit and start every command with: cd ${t.worktree} &&
+Worktree: ${t.worktree} (branch ${t.branch}). You start in a different folder. Use this absolute path for every edit. Run git as: git -C ${t.worktree} <command>. Run tests as: cd ${t.worktree} && <command>. Never put cd and git in the same command; it will be refused.
 Acceptance criteria:
 ${t.criteria.map((c, i) => `${i + 1}. ${c}`).join('\n')}
 Test files: ${t.tests.join(', ')}
@@ -74,7 +74,7 @@ Before you finish, commit your work, then run: ${check(t, 'green')}${rework(t)}`
 
 const review = t => agent(`${brief(t)}
 
-Review the branch: cd ${t.worktree} && git log --stat ${args.base}..HEAD && git diff ${args.base}...HEAD
+Review the branch: run git -C ${t.worktree} log --stat ${args.base}..HEAD, then git -C ${t.worktree} diff ${args.base}...HEAD
 ${t.risk?.length ? `This touches ${t.risk.join(', ')}. Look hardest there.` : ''}`,
   { agentType: 'agent-symphony:reviewer', model: 'opus', label: `review:${t.id}`, phase: 'Review', schema: REVIEW })
 
