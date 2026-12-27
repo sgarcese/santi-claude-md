@@ -35,6 +35,10 @@ class Validate(Repo):
     def test_characterize_needs_mutations(self):
         self.manifest["tasks"][0]["kind"] = "characterize"; self.expect("mutations")
 
+    def test_one_issue_one_branch(self):
+        self.manifest["tasks"].append(task(id="B", branch="feat/1-other", owned=["src/b.py"], tests=["tests/test_b.py"]))
+        self.expect("same issue")
+
     def test_four_tasks_are_too_many(self):
         self.manifest["tasks"] = [task(id=c, issue=i, branch=f"feat/{i}-x", owned=[f"src/{c}.py"], tests=[f"tests/test_{c}.py"]) for i, c in enumerate("ABCD", 1)]
         self.expect("at most 3")
@@ -99,6 +103,12 @@ class Check(Repo):
         self.commit("ci: x (#1)", {".github/workflows/ci.yml": "steps:\n  - run: x\n    continue-on-error: true\n"})
         self.assertIn("skips", self.check()[1])
 
+    def test_added_tests_before_the_code_are_still_red(self):
+        self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST})
+        self.commit("test: d zero (#1)", {"tests/test_double.py": TEST + "    def test_zero(self): self.assertEqual(double(0), 0)\n"})
+        self.commit("feat: d (#1)", {"src/double.py": CODE})
+        code, failed, out = self.check(); self.assertEqual((code, failed), (0, set()), out)
+
     def test_red_stage_alone(self):
         self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST})
         code, failed, out = self.check("--stage", "red"); self.assertEqual((code, failed), (0, set()), out)
@@ -141,7 +151,7 @@ class Ci(Repo):
     def ci(self, checks, head=None):
         self.good(); bin_ = self.repo.parent / "bin"; bin_.mkdir(exist_ok=True)
         head = head or self.git("rev-parse", "feat/1-double")
-        (bin_ / "gh").write_text(f"#!/bin/sh\ncase \"$2\" in checks) echo '{json.dumps(checks)}';; view) echo '{json.dumps({'headRefOid': head})}';; esac\n")
+        (bin_ / "gh").write_text(f"#!/bin/sh\ncase \"$2\" in checks) echo '{json.dumps(checks)}';; list) echo "[]";; view) echo '{json.dumps({'headRefOid': head})}';; esac\n")
         (bin_ / "gh").chmod(0o755)
         return self.run_cli("ci", "docs/waves/W1.json", "--task", "A", "--pr", "7", env={"PATH": f"{bin_}:{ENV['PATH']}"}).returncode
 
@@ -149,6 +159,18 @@ class Ci(Repo):
     def test_pending(self): self.assertEqual(self.ci([{"name": "ci", "bucket": "pending"}]), 1)
     def test_no_checks(self): self.assertEqual(self.ci([]), 1)
     def test_required_check_missing(self): self.assertEqual(self.ci([{"name": "other", "bucket": "pass"}]), 1)
+    def test_next_merge_waits_for_the_gate(self):
+        b = task(id="B", issue=2, branch="feat/2-b", owned=["src/b.py"], tests=["tests/test_b.py"])
+        self.manifest["tasks"].append(b); passing = [{"name": "ci", "bucket": "pass"}]
+        self.assertEqual(self.ci(passing), 0)
+        self.commit("test: b (#2)", {"tests/test_b.py": "import unittest\n"}, self.repo / ".claude/worktrees/2-b")
+        self.git("merge", "-q", "--no-ff", "-m", "b", "feat/2-b")
+        env = {"PATH": f"{self.repo.parent / 'bin'}:{ENV['PATH']}"}
+        again = lambda: self.run_cli("ci", "docs/waves/W1.json", "--task", "A", "--pr", "7", env=env)
+        self.assertIn("combined gate", again().stdout)
+        self.assertEqual(self.run_cli("combined", "docs/waves/W1.json").returncode, 0)
+        self.assertEqual(again().returncode, 0)
+
     def test_other_sha(self): self.assertEqual(self.ci([{"name": "ci", "bucket": "pass"}], "f" * 40), 1)
 
 class Status(Repo):
@@ -163,7 +185,13 @@ class Status(Repo):
         self.git("merge", "-q", "--no-ff", "-m", "m", "feat/1-double"); self.assertIn("retro", self.next())
 
     def test_worktrees_must_be_ignored(self):
-        self.write(".gitignore", "x\n")
+        self.write(".gitignore", "nothing\n")
         self.assertEqual(self.run_cli("worktrees", "docs/waves/W1.json").returncode, 1)
+
+class Args(Repo):
+    def test_args_carry_the_lane(self):
+        self.start(); r = self.run_cli("args", "docs/waves/W1.json", "--stage", "all")
+        t = json.loads(r.stdout)["tasks"][0]
+        self.assertEqual((t["worktree"], t["model"]), (str(self.wt), "sonnet"))
 
 if __name__ == "__main__": unittest.main()
