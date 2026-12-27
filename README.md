@@ -31,7 +31,7 @@ It needs Python 3.9 or later, git, and the [GitHub CLI](https://cli.github.com).
 | `validate` | Two tasks share an issue or a file, a seam isn't merged, a mid-tier task has no gate, or a risky task skips test approval |
 | `check` | A file outside the task changed, the tests were never red, the builder touched them, a skip marker appeared, or the branch is a single commit |
 | `combined` | The branches break together |
-| `ci` | Any check isn't an explicit pass on the branch's own SHA, or another task merged since the last full gate |
+| `ci` | The branch has a second PR, another PR from the wave is open, the body lacks `Closes #N`, any check isn't an explicit pass on the branch's own SHA, or another task merged since the last full gate |
 
 `check` also handles tests for code that already exists. It breaks the code in the ways the manifest lists and expects the tests to notice.
 

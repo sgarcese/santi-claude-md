@@ -13,14 +13,21 @@ from globs import matches  # noqa: E402
 PREFIX = "agent-symphony:"
 LANE = {"test-writer", "builder", "reviewer"}
 GIT_NO = {"push": "the main session pushes", "merge": "the main session integrates", "rebase": "history here is evidence",
-          "reset": "history here is evidence", "clean": "it can delete other work", "worktree": "the main session manages worktrees", "remote": "the main session manages remotes"}
-KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time", "exec", "command", "nohup", "sudo", "xargs", "env"}
-SECRET = re.compile(r"(^|/)\.env(\.(?!example\b)[\w.-]+)?$|\.tfstate(\.\w+)?$|\.tfvars$")
-FALLBACK = re.compile(r"\bgit\b[^\n;&|]*\b(push|merge|reset|rebase)\b|\bgit\b[^\n;&|]*\badd\s+(-A|--all|\.)(\s|$)|\bgh\s+\w+|\bterraform\s+(apply|destroy)\b|\bdeploy\S*\.sh\b", re.M)
+          "reset": "history here is evidence", "clean": "it can delete other work", "worktree": "the main session manages worktrees", "remote": "the main session manages remotes",
+          "send-pack": "the main session pushes", "update-ref": "history here is evidence", "filter-branch": "history here is evidence"}
+GIT_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--attr-source"}
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}"}
+# These run another command after options of their own, so every later word is tried as the command
+WRAPPERS = {"time", "exec", "command", "builtin", "nohup", "sudo", "doas", "xargs", "env", "timeout", "gtimeout", "nice", "ionice", "stdbuf", "setsid", "caffeinate", "script", "watch", "parallel"}
+# The edges allow for `HEAD:.env`, `--from=.env`, `@.env`, braces and globs
+SECRET = re.compile(r"(^|[/:=@{,*])\.env(?!\.example\b)(?=$|[.*?\[{},:])|\.(tfstate|tfvars)(?=$|[.*?\[{},:])", re.I)
+FALLBACK = re.compile(r"\bgit\b[^\n;&|]*\b(push|merge|rebase|reset|clean|worktree|remote|send-pack|update-ref|filter-branch)\b|\bgit\b[^\n;&|]*\s(--amend|--no-verify)\b|\bgit\b[^\n;&|]*\badd\s+(-A|--all|\.)(\s|$)|\bgh\s+\w+|\b(terraform|tofu|cdk)\b[^\n;&|]*\b(apply|destroy|deploy)\b|\.env(?!\.example\b)(?![\w-])|\.tf(state|vars)\b|\bdeploy\S*\.sh\b", re.M)
 
 def git_reason(args):
     i = 0
-    while i < len(args) and args[i].startswith("-"): i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    while i < len(args) and args[i].startswith("-"):
+        if any(re.match(r"alias\.|core\.hookspath", a, re.I) for a in args[i:i + 2]): return "don't set git aliases or hook paths on the command line"
+        i += 2 if args[i] in GIT_VALUE else 1
     if i >= len(args): return None
     verb, rest = args[i], args[i + 1:]
     if verb in GIT_NO: return f"no `git {verb}`: {GIT_NO[verb]}"
@@ -37,7 +44,7 @@ def command_reason(cmd, lane, depth=0):
         lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
         tokens = list(lex)
     except ValueError:
-        return "this can't be checked; run the risky part as a plain command of its own" if FALLBACK.search(cmd) else None
+        return "the quoting can't be parsed, so this can't be checked. Write long text to a file or quote it fully, then try again" if lane or FALLBACK.search(cmd) else None
     segments, now = [], []
     for tok in tokens:
         if tok and set(tok) <= set(";&|()\n<>"):
@@ -51,19 +58,23 @@ def command_reason(cmd, lane, depth=0):
                     if why := command_reason(inner[0] or inner[1], lane, depth + 1): return why
         while seg and (seg[0] in KEYWORDS or seg[0] == "$" or re.match(r"\w+=", seg[0])): seg = seg[1:]
         if not seg: continue
-        name, args = os.path.basename(seg[0]), seg[1:]
-        why = None
-        if name in ("bash", "sh", "zsh", "eval"):
-            inner = " ".join(args) if name == "eval" else next((args[i + 1] for i, x in enumerate(args[:-1]) if re.fullmatch(r"-\w*c", x)), "")
-            why = command_reason(inner, lane, depth + 1) if inner else None
-            if not why and args and re.search(r"deploy[^/]*\.sh$", args[0]): why = "agents don't deploy"
-        elif name == "git": why = git_reason(args)
-        elif name == "gh":
-            if lane: why = "agents in a lane don't use `gh`; the issue is in your prompt"
-            elif not (len(args) > 1 and args[0] in ("issue", "pr", "run", "repo", "release") and args[1] in ("view", "list", "checks", "diff", "status")): why = "read-only `gh` commands only"
-        elif re.search(r"deploy[^/]*\.sh$", name) or (name in ("terraform", "tofu", "cdk") and {"apply", "destroy", "deploy"} & set(args)): why = "agents don't deploy"
-        if why: return why
+        tries = range(len(seg)) if os.path.basename(seg[0]) in WRAPPERS else (0,)
+        for at in tries:
+            if why := one_command(os.path.basename(seg[at]), seg[at + 1:], lane, depth): return why
     return None
+
+def one_command(name, args, lane, depth):
+    why = None
+    if name in ("bash", "sh", "zsh", "eval"):
+        inner = " ".join(args) if name == "eval" else next((args[i + 1] for i, x in enumerate(args[:-1]) if re.fullmatch(r"-\w*c", x)), "")
+        why = command_reason(inner, lane, depth + 1) if inner else None
+        if not why and args and re.search(r"deploy[^/]*\.sh$", args[0]): why = "agents don't deploy"
+    elif name == "git": why = git_reason(args)
+    elif name == "gh":
+        if lane: why = "agents in a lane don't use `gh`; the issue is in your prompt"
+        elif not (len(args) > 1 and args[0] in ("issue", "pr", "run", "repo", "release") and args[1] in ("view", "list", "checks", "diff", "status")): why = "read-only `gh` commands only"
+    elif re.search(r"deploy[^/]*\.sh$", name) or (name in ("terraform", "tofu", "cdk") and {"apply", "destroy", "deploy"} & set(args)): why = "agents don't deploy"
+    return why
 
 def edit_reason(raw, cwd, role):
     path = Path(os.path.realpath(os.path.join(cwd, raw)))
@@ -86,6 +97,9 @@ def reason(d, role):
     if tool == "Bash": return command_reason(inp["command"], lane)
     path = inp.get("file_path") or inp.get("notebook_path")
     if tool == "Read": return f"{path} can hold secrets" if path and SECRET.search(path) else None
+    if tool == "Grep":
+        hit = next((p for p in (inp.get("path"), inp.get("glob")) if p and SECRET.search(p)), None)
+        return f"{hit} can hold secrets" if hit else None
     return edit_reason(path, d.get("cwd") or ".", role) if lane else None
 
 def main():
