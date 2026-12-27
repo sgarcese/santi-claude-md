@@ -114,6 +114,18 @@ class Check(Repo):
     def test_red_commit_taken_from_the_branch_is_flagged(self):
         self.good(); self.assertEqual(self.check()[2]["checks"]["red_source"]["status"], "warn")
 
+    def test_failures_stay_in_the_history(self):
+        self.start(); self.commit("test: d (#1)", {"tests/test_double.py": TEST}); self.check()
+        self.commit("feat: d (#1)", {"src/double.py": CODE}); self.check()
+        rows = [json.loads(l) for l in (self.repo / ".claude/worktrees/.history.jsonl").read_text().splitlines()]
+        self.assertEqual([r["passed"] for r in rows], [False, True]); self.assertIn("green", rows[0]["failed"])
+
+    def test_mutations_do_not_count_if_the_suite_breaks_meanwhile(self):
+        self.characterize("self.assertTrue(allowed(2)); self.assertFalse(allowed(3))")
+        flag = self.repo / "used"  # passes once, then fails whatever the code does, like a database that went away
+        t = self.manifest["tasks"][0]; t["test_cmd"] = f"test ! -e {flag} && touch {flag} && {t['test_cmd']}"
+        self.assertIn("mutations", self.check()[1])
+
     def test_uncommitted_work(self):
         self.good(); self.write("src/double.py", "oops", self.wt)
         self.assertIn("clean", self.check()[1])

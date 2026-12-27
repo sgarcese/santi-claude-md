@@ -52,6 +52,12 @@ class Guard(Repo):
                   "python -m pytest -q", "cat backend/.env.example", "npm run build", "git diff main...HEAD", "git -C /x add src/a.py"]:
             with self.subTest(c): self.assertFalse(self.bash(c))
 
+    def test_looking_at_worktrees_and_remotes_is_fine(self):
+        for c in ["git worktree list", "git worktree list --porcelain", "git remote", "git remote -v", "git remote get-url origin"]:
+            with self.subTest(c): self.assertFalse(self.bash(c))
+        for c in ["git worktree add x", "git worktree remove x", "git remote add o x", "git remote set-url o x", "git remote -v add o x"]:
+            with self.subTest(c): self.assertTrue(self.bash(c))
+
     def test_main_session_is_left_alone(self):
         self.assertFalse(self.bash("git push", role=None)); self.assertFalse(self.edit("src/seam.py", role=None))
 
