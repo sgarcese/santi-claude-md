@@ -1,0 +1,9 @@
+{
+  "name": "agent-symphony",
+  "version": "0.2.0",
+  "description": "Runs a delivery lifecycle with agents: triage, spike, plan, build, retro. A classifier sets how much process each task gets, scripts and hooks enforce the rules, and the owner rules at every stop.",
+  "license": "MIT",
+  "author": {
+    "name": "Santiago Garces Escobar"
+  }
+}
