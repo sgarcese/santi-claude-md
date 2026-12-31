@@ -1,10 +1,14 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import {
+  ageOf,
   compareNatural,
+  fillPlan,
   issueOfBranch,
   orderMilestones,
+  pickFocus,
   readPlan,
+  statusOf,
 } from '../hooks/model'
 
 const PANE = {
@@ -31,8 +35,16 @@ const issue = (number: number, title: string) => ({
 
 /** A repository on `branch`, beneath the plugin; `isOffline` fails gh. */
 function world(on: any, options: { branch: string; root?: boolean; prCloses?: number }) {
-  const at = { ...options, isOffline: false, asked: [] as number[] }
-  mock.clock(on, { now: 1_000_000 })
+  const at = {
+    ...options, isOffline: false, asked: [] as number[], opened: 0, isNarrow: false,
+    hasBoard: true, reminders: [] as string[], now: 1_000_000,
+  }
+  on('clock.now', () => ({ value: at.now }))
+  on('session.append', (_: any, e: any, next: any) => {
+    at.reminders.push(e.message.content[0].text)
+
+    return next(e)
+  })
   mock.store(on)
   mock.env(on, { HOME: '/home/me' })
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
@@ -40,7 +52,12 @@ function world(on: any, options: { branch: string; root?: boolean; prCloses?: nu
   on('session.id', () => ({ value: 's1' }))
   on('command.register', () => ({ value: { command: 'plan-map' } }))
   on('tool.register', () => ({ value: { tool: 'mcp__plan-map__steps' } }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('prompt.submit', (_: any, e: any) => ({ text: e.text }))
+  on('ui.open', () => {
+    at.opened += 1
+
+    return { value: at.isNarrow ? { isPlaced: false, reason: 'narrow' } : { isPlaced: true } }
+  })
   on('ui.log', () => ({ value: undefined }))
   on('process.run', (_: any, e: any) => {
     const argv: string[] = e.argv
@@ -57,11 +74,31 @@ function world(on: any, options: { branch: string; root?: boolean; prCloses?: nu
       at.asked.push(number)
       const found = number === 999 ? null : {
         ...issue(number, `Issue ${number}`), parent: issue(60, 'Epic'),
-        milestone: { ...milestone(2, 'M2.10 Polish', 5, 1),
-          siblings: { nodes: [issue(number, `Issue ${number}`), issue(60, 'Epic'), issue(70, 'Sibling')] } },
+        milestone: milestone(2, 'M2.10 Polish', 5, 1),
       }
 
       return answer(JSON.stringify({ data: { repository: { issue: found } } }), found ? 0 : 1)
+    }
+    const inMilestone = argv.find(a => a.startsWith('milestone='))
+    if (inMilestone) {
+      const withBoard = argv.some(a => a.includes('projectItems'))
+      if (withBoard && !at.hasBoard) return answer('', 1, 'INSUFFICIENT_SCOPES')
+      const part = (n: number, title: string, column: string | null, done = 0, todo = 0, state = 'OPEN') => ({
+        ...issue(n, title), state, stateReason: null, done, todo, parent: { number: 60 },
+        subIssuesSummary: { total: 0, completed: 0 },
+        ...(withBoard ? { projectItems: { nodes: column ? [{ status: { name: column } }] : [] } } : {}),
+      })
+      const nodes = [
+        { ...part(60, 'Epic', 'In Progress'), parent: null, subIssuesSummary: { total: 5, completed: 1 } },
+        part(69, 'Shipped part', 'Done', 2, 0, 'CLOSED'),
+        part(70, 'Sibling', 'In Progress', 1, 3),
+        part(71, 'Issue 71', 'In Progress', 2, 2),
+        part(72, 'Issue 72', 'Todo'),
+        part(74, 'Later part', 'Todo'),
+        part(75, 'Last part', null),
+      ]
+
+      return answer(JSON.stringify({ data: { repository: { milestone: { issues: { nodes } } } } }))
     }
 
     return answer(JSON.stringify({ data: { repository: {
@@ -119,12 +156,19 @@ test('the pane places a branch in its milestone, on every surface', async ($, on
     expect(text).toContain('▶ M2.10 Polish')
     expect(text).toContain('○ M2.7 Search')
     expect(text).toContain('4 finished milestones')
-    expect(text).toContain('Issue 71')
-    expect(text).toContain('from the branch name')
-    expect(text).toContain('#70 Sibling')
-    expect(text).toContain('part of #60 Epic')
-    expect(text).not.toContain('○ #60')
-    expect(text).toContain('and 2 more')
+    expect(text).toContain('THIS MILESTONE')
+    expect(text).toContain('1/5 Epic')
+    expect(text).toContain('2/4 Issue 71')
+    expect(text).toContain('#71 from the branch name')
+    expect(text).toContain('1/4 Sibling')
+    expect(text).toContain('Later part')
+    expect(text).toContain('✓ 1 closed: #69')
+    expect(text).not.toContain('part of #60')
+    expect(text).toContain('◐ in progress')
+    // With nothing reported, what is next is the first issues not started.
+    expect(text).toContain('#72 Issue 72')
+    const links = (await ui.findAll({ type: 'Link' })).map((one: any) => one.props?.label ?? one.label)
+    expect(links).toContain('#70')
     await ui.unmount()
   }
 })
@@ -160,6 +204,91 @@ test('steps Claude reports are drawn, and bad ones are refused', async ($, on) =
   await ui.unmount()
 })
 
+test('needs, running work, next and age are drawn, and a second issue is marked', async ($, on) => {
+  const at = world(on, { branch: 'main' })
+  await $.tool.call({
+    tool: 'mcp__plan-map__steps', title: 'Run the trials', issues: [71, 70],
+    needs_user: ['Turn on the Mexico VPN'], running: ['Mexico trials 34/120'], next: ['Grade Mexico'],
+    steps: [
+      { text: 'Plan', status: 'completed' }, { text: 'Run', status: 'in_progress' },
+      { text: 'Grade', status: 'pending' },
+    ],
+  } as any)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  let text = await words(ui)
+  expect(text).toContain('NEEDS YOU')
+  expect(text).toContain('Turn on the Mexico VPN')
+  expect(text).toContain('Mexico trials 34/120')
+  expect(text).toContain('Grade Mexico')
+  expect(text).toContain('updated just now')
+  expect(text).not.toContain('Plan\n')
+  expect(text.indexOf('NEEDS YOU')).toBeLessThan(text.indexOf('NOW'))
+  expect(text.indexOf('NOW')).toBeLessThan(text.indexOf('LONG RANGE'))
+  expect(text).not.toContain('out of date')
+  at.now += 30 * 60_000
+  await ui.press({ key: 'refresh' })
+  text = await words(ui)
+  expect(text).toContain('updated 30 min ago')
+  expect(text).toContain('may be out of date')
+  // A later report with the lists left out clears them.
+  await $.tool.call({ tool: 'mcp__plan-map__steps', title: 'Run the trials', steps: [{ text: 'Run', status: 'completed' }] } as any)
+  text = await words(ui)
+  expect(text).not.toContain('NEEDS YOU')
+  expect(text).not.toContain('34/120')
+  await ui.unmount()
+})
+
+test('without the project scope the issues are still listed', async ($, on) => {
+  const at = world(on, { branch: 'feat/71-words' })
+  at.hasBoard = false
+  await $.command.run({ command: 'plan-map', args: '' } as any)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const text = await words(ui)
+  expect(text).toContain('2/4 Issue 71')
+  expect(text).toContain('Sibling')
+  expect(text).not.toContain('◐ in progress')
+  await ui.unmount()
+})
+
+test('with no issue for the branch, the first milestone with work left is shown', async ($, on) => {
+  world(on, { branch: 'batch-8' })
+  await $.command.run({ command: 'plan-map', args: '' } as any)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const text = await words(ui)
+  expect(text).toContain('No issue found for batch-8')
+  expect(text).toContain('1/4 Sibling')
+  await ui.unmount()
+})
+
+test('a long stretch of shell work with no report reminds Claude once', async ($, on) => {
+  const at = world(on, { branch: 'main' })
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '' } }))
+  on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
+  await $.prompt.submit({ text: 'go' } as any)
+  for (let i = 0; i < 12; i++) await $.tool.call({ tool: 'Bash', command: 'ls' } as any)
+  await $.turn.complete({ reason: 'answer', answer: 'done' } as any)
+  await $.turn.complete({ reason: 'answer', answer: 'done' } as any)
+  await new Promise(done => setTimeout(done, 0))
+  expect(at.reminders.length).toBe(1)
+  expect(at.reminders[0]).toContain('mcp__plan-map__steps')
+})
+
+test('small readings: status, age, focus, and an older stored plan', () => {
+  expect(statusOf(true, 'In Progress')).toBe('doing')
+  expect(statusOf(true, 'In review')).toBe('doing')
+  expect(statusOf(true, 'Todo')).toBe('todo')
+  expect(statusOf(true, null)).toBe('todo')
+  expect(statusOf(false, 'In Progress')).toBe('done')
+  expect(ageOf(20_000)).toBe('just now')
+  expect(ageOf(3 * 3_600_000)).toBe('3 h ago')
+  const base = { number: 1, url: '', isOpen: true, dueOn: null, closed: 1 }
+  expect(pickFocus([{ ...base, title: 'A', open: 0 }, { ...base, title: 'B', open: 2 }])?.title).toBe('B')
+  expect(fillPlan({ sessionId: 's', title: 'T', issue: 5, issueScope: 'x', steps: [] })).toEqual({
+    sessionId: 's', title: 'T', issues: [5], issueScope: 'x', steps: [],
+    needsUser: [], running: [], next: [], at: null,
+  })
+})
+
 test('it says so with no repository, no issue, and no network', async ($, on) => {
   const at = world(on, { branch: 'main' })
   await $.command.run({ command: 'plan-map', args: '' } as any)
@@ -176,4 +305,22 @@ test('it says so with no repository, no issue, and no network', async ($, on) =>
   await ui.press({ key: 'refresh' })
   expect(await words(ui)).toContain('not in a git repository')
   await ui.unmount()
+})
+
+test('the first prompt opens the pane, and later ones leave it as the person has it', async ($, on) => {
+  const at = world(on, { branch: 'main' })
+  at.isNarrow = true
+  await $.prompt.submit({ text: 'one' } as any)
+  expect(at.opened).toBe(1)
+  at.isNarrow = false
+  await $.prompt.submit({ text: 'two' } as any)
+  expect(at.opened).toBe(2)
+  await $.prompt.submit({ text: 'three' } as any)
+  expect(at.opened).toBe(2)
+})
+
+test('a prompt outside a repository opens nothing', async ($, on) => {
+  const at = world(on, { branch: 'main', root: false })
+  await $.prompt.submit({ text: 'one' } as any)
+  expect(at.opened).toBe(0)
 })

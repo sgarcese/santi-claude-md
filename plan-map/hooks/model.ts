@@ -1,4 +1,4 @@
-import type { Issue, IssueSource, Milestone, Step, StepStatus } from '../types'
+import type { Issue, IssueSource, Milestone, Plan, Step, StepStatus, Work, WorkStatus } from '../types'
 
 /** `feat/635-login-page`, `635-login-page`, `issue-635`: the issue a branch names. */
 export function issueOfBranch(branch: string | null): number | null {
@@ -48,6 +48,68 @@ export function orderMilestones(list: readonly Milestone[]): Milestone[] {
       (isDated ? a.dueOn!.localeCompare(b.dueOn!) : 0) ||
       compareNatural(a.title, b.title),
   )
+}
+
+/** The milestone to show when no issue names one: the first with work left. */
+export function pickFocus(ordered: readonly Milestone[]): Milestone | null {
+  return ordered.find(one => one.open > 0) ?? ordered[0] ?? null
+}
+
+/** A board column's name as one of three states; an open issue off the board waits. */
+export function statusOf(isOpen: boolean, column: string | null): WorkStatus {
+  if (!isOpen) return 'done'
+  if (column && /done|complete|closed|shipped|merged/i.test(column)) return 'done'
+  if (column && /progress|doing|review|active|working|started/i.test(column)) return 'doing'
+
+  return 'todo'
+}
+
+/** `4 min ago`, for how long since Claude last reported. */
+export function ageOf(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes} min ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} h ago`
+
+  return `${Math.floor(hours / 24)} d ago`
+}
+
+/** A short list of one-line strings; anything else is left out. */
+export function readList(value: unknown, most = 6): string[] {
+  if (!Array.isArray(value)) return []
+
+  return value
+    .filter((one): one is string => typeof one === 'string')
+    .map(oneLine)
+    .filter(Boolean)
+    .slice(0, most)
+}
+
+/** `issues`, then the older single `issue`, as distinct positive integers. */
+export function readIssues(issues: unknown, issue: unknown): number[] {
+  const all = [...(Array.isArray(issues) ? issues : []), issue]
+
+  return [...new Set(all.filter((one): one is number => Number.isInteger(one) && (one as number) > 0))]
+}
+
+/** A plan kept by an earlier version, read as this one's. */
+export function fillPlan(kept: unknown): Plan | null {
+  if (!kept || typeof kept !== 'object') return null
+  const old = kept as Partial<Plan> & { issue?: unknown }
+  if (typeof old.sessionId !== 'string') return null
+
+  return {
+    sessionId: old.sessionId,
+    title: typeof old.title === 'string' ? old.title : null,
+    issues: readIssues(old.issues, old.issue),
+    issueScope: typeof old.issueScope === 'string' ? old.issueScope : null,
+    steps: readSteps(old.steps) ?? [],
+    needsUser: readList(old.needsUser),
+    running: readList(old.running),
+    next: readList(old.next),
+    at: typeof old.at === 'number' ? old.at : null,
+  }
 }
 
 export function readSteps(value: unknown): Step[] | null {
@@ -120,11 +182,24 @@ const ISSUE = `query($owner:String!,$repo:String!,$number:Int!){
     issue(number:$number){
       number title url state
       parent{number title url state}
-      milestone{number title url dueOn state o:issues(states:OPEN){totalCount} c:issues(states:CLOSED){totalCount}
-        siblings:issues(states:OPEN,first:20,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url state}}}
+      milestone{number title url dueOn state o:issues(states:OPEN){totalCount} c:issues(states:CLOSED){totalCount}}
     }
   }
 }`
+
+const BOARD =
+  'projectItems(first:3){nodes{status:fieldValueByName(name:"Status"){...on ProjectV2ItemFieldSingleSelectValue{name}}}}'
+const workQuery = (withBoard: boolean) => `query($owner:String!,$repo:String!,$milestone:Int!){
+  repository(owner:$owner,name:$repo){
+    milestone(number:$milestone){
+      issues(first:60,orderBy:{field:CREATED_AT,direction:ASC}){
+        nodes{number title url state stateReason body parent{number} subIssuesSummary{total completed} ${withBoard ? BOARD : ''}}
+      }
+    }
+  }
+}`
+// Counts the task-list boxes where gh runs, so no issue body crosses the pipe.
+const COUNT_BOXES = String.raw`.data.repository.milestone.issues.nodes |= ((. // []) | map(.done=([.body // "" | scan("(?m)^\s*[-*] \[[xX]\]")] | length) | .todo=([.body // "" | scan("(?m)^\s*[-*] \[ \]")] | length) | del(.body)))`
 
 // gh fills in {owner} and {repo} from the folder it runs in.
 const REPO = ['-F', 'owner={owner}', '-F', 'repo={repo}']
@@ -133,6 +208,12 @@ export const roadArgs = (branch: string) => [
 ]
 export const issueArgs = (number: number) => [
   'gh', 'api', 'graphql', ...REPO, '-F', `number=${number}`, '-f', `query=${ISSUE}`,
+]
+
+/** Reading the board needs the token's project scope; `withBoard` false asks without it. */
+export const workArgs = (milestone: number, withBoard: boolean) => [
+  'gh', 'api', 'graphql', ...REPO, '-F', `milestone=${milestone}`,
+  '-f', `query=${workQuery(withBoard)}`, '--jq', COUNT_BOXES,
 ]
 
 type RawIssue = { number: number; title: string; url: string; state: string }
@@ -161,9 +242,34 @@ export type IssueAnswer = {
   issue:
     | (RawIssue & {
         parent: RawIssue | null
-        milestone: (RawMilestone & { siblings: { nodes: RawIssue[] } }) | null
+        milestone: RawMilestone | null
       })
     | null
+}
+
+type RawWork = RawIssue & {
+  stateReason: string | null
+  done: number
+  todo: number
+  parent: { number: number } | null
+  subIssuesSummary: { total: number; completed: number } | null
+  projectItems?: { nodes: ({ status: { name?: string } | null } | null)[] }
+}
+export type WorkAnswer = { milestone: { issues: { nodes: RawWork[] } } | null }
+
+export const toWork = (raw: RawWork): Work => {
+  const column = raw.projectItems?.nodes.find(one => one?.status?.name)?.status?.name ?? null
+
+  return {
+    ...toIssue(raw),
+    status: statusOf(raw.state === 'OPEN', column),
+    isDropped: raw.stateReason === 'NOT_PLANNED',
+    boxesDone: raw.done,
+    boxes: raw.done + raw.todo,
+    partsDone: raw.subIssuesSummary?.completed ?? 0,
+    parts: raw.subIssuesSummary?.total ?? 0,
+    parent: raw.parent?.number ?? null,
+  }
 }
 
 export const toIssue = (raw: RawIssue): Issue => ({
