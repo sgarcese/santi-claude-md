@@ -39,7 +39,9 @@ The mod takes the current issue from the first of these it finds: your pin, an i
 
 The mod gives Claude a tool, `steps`, for reporting where the work stands: the steps, what it needs from you, what is running in the background, what comes next, and the issues the work is for. Each report replaces the last one. A plan approved in plan mode fills the list until Claude reports.
 
-The pane is as current as Claude's last report, and says how old that is. After 20 minutes with steps left it marks them as possibly out of date. After 12 shell commands with no report, the mod reminds Claude once to report again.
+The pane is as current as Claude's last report, and says how old that is. After 20 minutes with steps left it marks them as possibly out of date. After 12 shell commands with no report, the mod reminds Claude to report again, and once more for every 30 after that.
+
+The GitHub parts need no report: while the pane is open it reads GitHub every two minutes, so an issue closed, a box ticked or a card moved on the board shows up by itself.
 
 ## What it reads and stores
 
