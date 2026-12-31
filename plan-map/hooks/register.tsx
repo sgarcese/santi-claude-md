@@ -28,8 +28,11 @@ const STALE_MS = 5 * 60_000
 const KEPT_PLANS = 30
 /** A report older than this, with steps left, is marked as possibly out of date. */
 const OLD_MS = 20 * 60_000
-/** Shell calls since the last report before Claude is reminded, once, to report. */
+/** Shell calls since the last report before Claude is reminded to report, and before each later reminder. */
 const NUDGE_AFTER = 12
+const NUDGE_AGAIN = 30
+/** How often an open pane reads GitHub again by itself. */
+const POLL_MS = 2 * 60_000
 const SHOWN_STEPS = 7
 const SHOWN_WAITING = 5
 
@@ -149,9 +152,11 @@ async function fetchMap(
 
 let latest = 0
 let mayHaveChanged = false
-/** Shell calls since Claude last reported, and whether it was reminded since. */
+/** Shell calls since Claude last reported, and the count at which it is next reminded. */
 let workSince = 0
-let wasNudged = false
+let nudgeAt = NUDGE_AFTER
+/** Stops the timer that keeps an open pane current; one per loaded module. */
+let polling: { cancel: () => void } | null = null
 /** The session whose pane was drawn once; after that the person's close stands. */
 let openedFor: string | null = null
 
@@ -315,6 +320,14 @@ export const register: Register = on => {
       },
     })
     if (e.isInteractive) {
+      // An open pane follows GitHub by itself: issues closed, boxes ticked and
+      // board moves made anywhere show within a couple of minutes, and the age
+      // of Claude's last report is redrawn. Nothing is read while it is closed.
+      polling?.cancel()
+      polling = $.clock.every(POLL_MS, () => {
+        if (openedFor === null) return
+        void refresh($, true).catch(error => $.ui.log(messageOf(error), { to: 'debug' }))
+      })
       void (async () => {
         await loadPlan($)
         const { root } = await locate($)
@@ -399,7 +412,7 @@ export const register: Register = on => {
       at: await $.clock.now(),
     })
     workSince = 0
-    wasNudged = false
+    nudgeAt = NUDGE_AFTER
     if (before === null) void $.ui.open({ id: PANE, title: TITLE })
     void refresh($).catch(error => $.ui.log(messageOf(error), { to: 'debug' }))
     const done = steps.filter(step => step.status === 'completed').length
@@ -428,9 +441,9 @@ export const register: Register = on => {
     const isForced = mayHaveChanged
     mayHaveChanged = false
     // The pane shows only what Claude last sent: after a long stretch of work
-    // with no report, say so to the model, once until it reports again.
-    if (!e.agentId && !wasNudged && workSince >= NUDGE_AFTER && openedFor !== null) {
-      wasNudged = true
+    // with no report, say so to the model, and again if the stretch goes on.
+    if (!e.agentId && workSince >= nudgeAt && openedFor !== null) {
+      nudgeAt = workSince + NUDGE_AGAIN
       void (async () => {
         if (openedFor !== (await $.session.id())) return
         const held = await read($, plan)

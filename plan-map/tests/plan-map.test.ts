@@ -37,9 +37,9 @@ const issue = (number: number, title: string) => ({
 function world(on: any, options: { branch: string; root?: boolean; prCloses?: number }) {
   const at = {
     ...options, isOffline: false, asked: [] as number[], opened: 0, isNarrow: false,
-    hasBoard: true, reminders: [] as string[], now: 1_000_000,
+    hasBoard: true, reminders: [] as string[], advance: (ms: number) => clock.advance(ms),
   }
-  on('clock.now', () => ({ value: at.now }))
+  const clock = mock.clock(on, { now: 1_000_000 })
   on('session.append', (_: any, e: any, next: any) => {
     at.reminders.push(e.message.content[0].text)
 
@@ -225,7 +225,7 @@ test('needs, running work, next and age are drawn, and a second issue is marked'
   expect(text.indexOf('NEEDS YOU')).toBeLessThan(text.indexOf('NOW'))
   expect(text.indexOf('NOW')).toBeLessThan(text.indexOf('LONG RANGE'))
   expect(text).not.toContain('out of date')
-  at.now += 30 * 60_000
+  await at.advance(30 * 60_000)
   await ui.press({ key: 'refresh' })
   text = await words(ui)
   expect(text).toContain('updated 30 min ago')
@@ -271,6 +271,16 @@ test('a long stretch of shell work with no report reminds Claude once', async ($
   await new Promise(done => setTimeout(done, 0))
   expect(at.reminders.length).toBe(1)
   expect(at.reminders[0]).toContain('mcp__plan-map__steps')
+})
+
+test('an open pane reads GitHub again by itself', async ($, on) => {
+  const at = world(on, { branch: 'feat/71-words' })
+  await $.session.start({ cwd: '/work', isInteractive: true } as any)
+  await new Promise(done => setTimeout(done, 0))
+  const before = at.asked.length
+  await at.advance(2 * 60_000)
+  await new Promise(done => setTimeout(done, 0))
+  expect(at.asked.length).toBeGreaterThan(before)
 })
 
 test('small readings: status, age, focus, and an older stored plan', () => {
