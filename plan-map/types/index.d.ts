@@ -5,13 +5,40 @@ export type Step = { text: string; status: StepStatus }
 export type Plan = {
   sessionId: string
   title: string | null
-  issue: number | null
-  /** Where Claude named the issue; it stops counting after a branch switch. */
+  /** The issues the work is for, the main one first. */
+  issues: number[]
+  /** Where Claude named the issues; they stop counting after a branch switch. */
   issueScope: string | null
   steps: Step[]
+  /** What only the person can do or decide before the work can go on. */
+  needsUser: string[]
+  /** Background work under way: a test run, a build, a subagent. */
+  running: string[]
+  /** What comes after the listed steps. */
+  next: string[]
+  /** When Claude last reported, in epoch milliseconds; null for a plan-mode plan. */
+  at: number | null
 }
 
 export type Issue = { number: number; title: string; url: string; isOpen: boolean }
+
+/** Where an issue stands: closed, under way on the board, or waiting. */
+export type WorkStatus = 'done' | 'doing' | 'todo'
+
+/** One issue of the milestone in focus, with what the board and its body say. */
+export type Work = Issue & {
+  status: WorkStatus
+  /** Closed as not planned. */
+  isDropped: boolean
+  /** Checked and total boxes of the task list in its body. */
+  boxesDone: number
+  boxes: number
+  /** Closed and total sub-issues; an issue with any is an epic. */
+  partsDone: number
+  parts: number
+  parent: number | null
+}
+
 export type Milestone = {
   number: number
   title: string
@@ -35,9 +62,12 @@ export type RoadMap = {
   /** An issue number that was asked for and does not exist here. */
   missingIssue: number | null
   parent: Issue | null
+  /** The milestone in focus: the issue's, else the first open one with work left. */
   current: Milestone | null
-  /** Open issues of the current milestone. */
-  siblings: Issue[]
+  /** Every issue of the milestone in focus, oldest first. */
+  work: Work[]
+  /** Whether a project board's Status column could be read. */
+  hasBoard: boolean
 }
 
 export type View = {
